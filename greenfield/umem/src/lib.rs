@@ -540,6 +540,7 @@ impl Memory {
                 let mut depth_clip = vk::PhysicalDeviceDepthClipEnableFeaturesEXT::default();
                 let mut border = vk::PhysicalDeviceCustomBorderColorFeaturesEXT::default();
                 let mut fault = vk::PhysicalDeviceFaultFeaturesEXT::default();
+                let mut image64 = vk::PhysicalDeviceShaderImageAtomicInt64FeaturesEXT::default();
                 let mut exts = exts.clone();
                 let mut g2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut g11).push_next(&mut g12).push_next(&mut g13);
                 if has(ash::ext::mesh_shader::NAME) { exts.push(ash::ext::mesh_shader::NAME.as_ptr()); g2 = g2.push_next(&mut mesh); }
@@ -581,6 +582,8 @@ impl Memory {
                 // What the device says of a device loss (vkback host.rs `report_fault`): on NVIDIA a GPU read at an
                 // address nothing is bound to loses the device, where RADV logs a VM fault and goes on.
                 if has(ash::ext::device_fault::NAME) { exts.push(ash::ext::device_fault::NAME.as_ptr()); g2 = g2.push_next(&mut fault); }
+                // 64-bit atomics on image storage: translated programs use them (VUID-RuntimeSpirv-None-06288).
+                if has(ash::ext::shader_image_atomic_int64::NAME) { exts.push(ash::ext::shader_image_atomic_int64::NAME.as_ptr()); g2 = g2.push_next(&mut image64); }
                 // Every queried feature stays on, robustBufferAccess included: robustBufferAccess2 requires it
                 // (VUID-VkPhysicalDeviceRobustness2FeaturesEXT-robustBufferAccess2-04000), and vkd3d-proton
                 // enables both (device.c:2625 requires robustness2; it never turns robustBufferAccess off).

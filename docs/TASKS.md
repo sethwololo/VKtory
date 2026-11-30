@@ -279,9 +279,8 @@ to translate or compile new shaders are exempt and reported separately.
     (`vkQueuePresentKHR` vs `vkAcquireNextImageKHR`) and a fence (`vkGetFenceStatus`/`vkResetFences` vs
     `vkQueueSubmit`). Which object a run hits depends on timing (`UNASSIGNED-Threading-MultipleThreads-Write`,
     `-Read`).
-  - Features used but not enabled: 64-bit image atomics (`RuntimeSpirv-None-06288`,
-    `VkShaderModuleCreateInfo-pCode-08740`, `-08742`), mesh/task shader derivatives
-    (`RuntimeSpirv-meshAndTaskShaderDerivatives-10153`).
+  - Features used but not enabled: compute shader derivatives (`VkShaderModuleCreateInfo-pCode-08740`, `-08742`),
+    mesh/task shader derivatives (`RuntimeSpirv-meshAndTaskShaderDerivatives-10153`).
   - Descriptor limits: every pipeline layout declares 8,388,608 storage buffers, 2 over the device limit
     (`VkPipelineLayoutCreateInfo-descriptorType-03018`, `-03024`, `-03031`, `-pSetLayouts-03039`), and every stage
     counts 20,971,520 resources against `maxPerStageResources` 8,388,606 (`VkGraphicsPipelineCreateInfo-layout-01688`,
