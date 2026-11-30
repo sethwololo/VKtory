@@ -64,6 +64,27 @@ pub fn set_from_device(instance: &ash::Instance, pdev: vk::PhysicalDevice, log: 
     log(&format!("vkback: the device runs subgroups of up to {max} lanes (vendor {vendor:#06x}): translating for a {max}-lane host, exact forms only (VICTORY_WAVE_LOCAL=idiom)"));
 }
 
+/// [`set_from_device`] for a tool with no device of its own (vk-store's warm step translates before the run,
+/// and must key its translations as the run will): the device umem picks by default, the first discrete GPU
+/// (umem `Memory::new`). An error when there is none or Vulkan cannot be loaded.
+pub fn set_from_default_device(log: &mut dyn FnMut(&str)) -> Result<(), String> {
+    // SAFETY: the system's Vulkan loader; the instance lives for this call only and makes nothing.
+    unsafe {
+        let entry = ash::Entry::load().map_err(|e| format!("vulkan loader: {e}"))?;
+        let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
+        let instance = entry.create_instance(&vk::InstanceCreateInfo::default().application_info(&app), None).map_err(|e| format!("instance: {e}"))?;
+        let found = instance
+            .enumerate_physical_devices()
+            .map_err(|e| format!("devices: {e}"))
+            .and_then(|v| v.into_iter().find(|p| instance.get_physical_device_properties(*p).device_type == vk::PhysicalDeviceType::DISCRETE_GPU).ok_or_else(|| "no discrete GPU".to_string()));
+        if let Ok(pdev) = found {
+            set_from_device(&instance, pdev, log);
+        }
+        instance.destroy_instance(None);
+        found.map(|_| ())
+    }
+}
+
 /// After a device loss: what the device says of it (`VK_EXT_device_fault`, where the device offers it): each
 /// fault's kind and address, and the driver's description, one line each through `log`. Once per process.
 pub fn report_fault(instance: &ash::Instance, dev: &ash::Device, log: &mut dyn FnMut(&str)) {

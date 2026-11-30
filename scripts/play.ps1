@@ -6,12 +6,16 @@
 #                   shows (>= 1000 draws a frame three samples in a row), then you drive
 #   -Extra          more switches (each VKB_*/UMEM_*/VICTORY_* switch is documented where it is read; the list is
 #                   greenfield\tools\policy\toggles.txt)
+#   -NoWarm         skip the shader store's warm step (as tools/store-warm.sh, STORE_WARM=0): before the title,
+#                   vk-store translates every shader earlier runs recorded with this build's translator, into
+#                   the database the run reads (seconds once filled; minutes after a translator change). Without
+#                   it the run translates what it meets, behind the "Compiling shaders" line.
 # F9 in the game window marks a moment: a "vkback mark N" line in vk.log and the frame as <run>\shot-markN.png.
-# Not yet: the shader store's warm step (tools/store-warm.sh); the run translates what it meets.
 param(
     [string]$Bin,
     [int]$RunSecs = 0,
     [switch]$NoAutoPress,
+    [switch]$NoWarm,
     [hashtable]$Extra = @{}
 )
 . (Join-Path $PSScriptRoot 'lib.ps1')
@@ -51,6 +55,16 @@ foreach ($k in $Extra.Keys) { $settings[$k] = $Extra[$k] }
 foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
 New-Item -ItemType File -Force (Join-Path $D 'keys.txt') | Out-Null
 
+# The store's warm step (vk-store warm keys the translations by the device's waves, as the run will).
+if (-not $NoWarm) {
+    $store = Join-Path $B 'vk-store.exe'
+    Assert-Path $store 'vk-store.exe (scripts\build.ps1)'
+    $warmLog = Join-Path $D 'store-warm.txt'
+    # Low priority (Invoke-Heavy; translate-dir and dxil-probe, its children, inherit it).
+    try { Invoke-Heavy 'store warm' $warmLog $store @('warm'); Get-Content $warmLog -Tail 1 | Write-Host }
+    catch { Write-Host "store warm failed (see $warmLog); the run translates on its own" }
+}
+
 $log = Join-Path $D 'log.txt'
 Write-Host "run folder $D (build $(Get-Content (Join-Path $B 'commit.txt') -ErrorAction SilentlyContinue))"
 $p = Start-Process -FilePath (Join-Path $B 'victory.exe') -ArgumentList @('run', "`"$Exe`"", '--execute') -WorkingDirectory $VKTORY_ROOT `
@@ -60,7 +74,8 @@ $null = $p.Handle
 # Enter (pad A) every 2 s until the world shows (as tools/play.sh's autopress).
 $press = $null
 if (-not $NoAutoPress) {
-    $press = Start-Job -ArgumentList $log, (Join-Path $D 'keys.txt'), $p.Id -ScriptBlock {
+    # The PE side's frame line ("N draws/frame") is a tracing line: stderr.txt here, not log.txt.
+    $press = Start-Job -ArgumentList (Join-Path $D 'stderr.txt'), (Join-Path $D 'keys.txt'), $p.Id -ScriptBlock {
         param($log, $keys, $id)
         Start-Sleep -Seconds 5
         while (Get-Process -Id $id -ErrorAction SilentlyContinue) {

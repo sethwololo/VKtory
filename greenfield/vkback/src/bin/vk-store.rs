@@ -162,6 +162,10 @@ fn db_base(store: &Path) -> PathBuf {
 
 fn warm(store: &Path) -> Result<(), String> {
     let t0 = std::time::Instant::now();
+    // The translator's host as the run will set it from the device (vkback host.rs): on a device without
+    // 64-lane subgroups the run keys its translations differently, and a warm step without this would fill a
+    // database the run never reads.
+    vkback::host::set_from_default_device(&mut |s| println!("{s}")).map_err(|e| format!("warm: the device's waves: {e}"))?;
     let gf = concat!(env!("CARGO_MANIFEST_DIR"));
     let translate_dir: PathBuf = std::env::var_os("VKB_TRANSLATE_DIR").map(Into::into).unwrap_or_else(|| format!("{gf}/translate/target/release/translate-dir").into());
     // No default: the live renderer's is a path compiled into vkback-unix; the run scripts pass it.
