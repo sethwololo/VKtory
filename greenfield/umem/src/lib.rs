@@ -695,6 +695,18 @@ impl Memory {
         }
     }
 
+    /// VK_EXT_mesh_shader's `meshShaderQueries` feature (full_features, offered and supported).
+    pub fn has_mesh_queries(&self) -> bool {
+        let offered = self.cfg.full_features && unsafe { self.instance.enumerate_device_extension_properties(self.pdev) }
+            .is_ok_and(|v| v.iter().any(|e| e.extension_name_as_c_str() == Ok(ash::ext::mesh_shader::NAME)));
+        offered && {
+            let mut f = vk::PhysicalDeviceMeshShaderFeaturesEXT::default();
+            let mut f2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut f);
+            unsafe { self.instance.get_physical_device_features2(self.pdev, &mut f2) };
+            f.mesh_shader_queries == vk::TRUE
+        }
+    }
+
     /// VK_KHR_maintenance5 enabled on the device (full_features and offered by it).
     pub fn has_maintenance5(&self) -> bool {
         self.cfg.full_features && unsafe { self.instance.enumerate_device_extension_properties(self.pdev) }

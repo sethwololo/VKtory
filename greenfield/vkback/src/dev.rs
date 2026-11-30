@@ -20,6 +20,9 @@ pub struct Dev {
     pub min_lod: bool,
     /// The `depthBounds` feature (enabled with every other feature the device offers).
     pub depth_bounds: bool,
+    /// VK_EXT_mesh_shader's `meshShaderQueries` (off on RADV): the diagnostics query pool leaves out
+    /// the mesh/task statistics bits when it is false.
+    pub mesh_queries: bool,
     /// VK_EXT_conservative_rasterization is enabled (umem's device; the replay tools' own device has
     /// it off): pipelines with ConservativeRaster get it (`pipestate::host_state`, `pipejob::make_gfx`).
     pub conservative: bool,
@@ -109,7 +112,7 @@ impl Dev {
             let limits = props.limits;
             let m5 = has_m5.then(|| ash::khr::maintenance5::Device::new(&instance, &dev));
             let depth_bounds = instance.get_physical_device_features(phys).depth_bounds == vk::TRUE;
-            Ok(Dev { entry, instance, phys, dev, queue, family, mem, pool, name, limits, m5, min_lod: false, depth_bounds, conservative: false, custom_border: false, present_wait: false, keep: None })
+            Ok(Dev { entry, instance, phys, dev, queue, family, mem, pool, name, limits, m5, min_lod: false, depth_bounds, conservative: false, custom_border: false, present_wait: false, mesh_queries: mesh.mesh_shader_queries == vk::TRUE, keep: None })
         }
     }
 
@@ -136,7 +139,7 @@ impl Dev {
             let present_wait = m.has_present_wait();
             crate::pipejob::DEPTH_CLIP_EXT.store(m.has_depth_clip_enable(), std::sync::atomic::Ordering::Relaxed);
             let depth_bounds = instance.get_physical_device_features(phys).depth_bounds == vk::TRUE;
-            Ok(Dev { entry, instance, phys, dev, queue, family, mem, pool, name, limits, m5, min_lod, depth_bounds, conservative, custom_border, present_wait, keep: Some(m) })
+            Ok(Dev { entry, instance, phys, dev, queue, family, mem, pool, name, limits, m5, min_lod, depth_bounds, conservative, custom_border, present_wait, mesh_queries: m.has_mesh_queries(), keep: Some(m) })
         }
     }
 
