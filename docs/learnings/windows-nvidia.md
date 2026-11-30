@@ -8,9 +8,9 @@ Every number below comes from this machine. Probes: `greenfield/tools/winmem-pro
 
 ## Current state (2026-11-30)
 
-- The title boots, plays its intro and reaches the world on Windows (runs of 2026-11-30, below); there it loses
-  the device on a write through a wild pointer (`WRITE_INVALID` past the title window), and its first frames
-  wait long for shader translations on a cold store. *Superseded 2026-11-30:* "nothing runs on Windows yet".
+- The title boots, plays its intro and **renders the world** on Windows (2026-11-30, below): the house scene
+  at 8-11 fps, some textures noise (BCPack tables not set). A read fault still loses the device in some runs
+  (`READ_INVALID` in vkback's object range). *Superseded 2026-11-30:* "nothing runs on Windows yet".
 - **Title memory can work as umem's Linux model, sparse windows included** (`sparse-any`, `window`): on Linux,
   dma-buf memory is mmapped at the title address and bound into sparse windows at `title address + bias`. Here:
   - CPU side: Vulkan memory of the kind's type, exported as a Win32 handle and mapped by Windows at the title
@@ -294,6 +294,21 @@ disabled itself here (internal error) and then crashed; it is no help with descr
 - Run 195652 (bind log on) lost the device at the same point (present 862) another way: `READ_INVALID` at GPU
   0x11eab6000 and `INSTRUCTION_POINTER_FAULT` at 0x2016fba10, addresses the driver reports no binding for (its
   internal memory: shader code, heaps). Run 183008 had `READ_INVALID` at 0x11e4f6000 at the same point.
+- **The world renders on Windows** (2026-11-30, the user's screenshots of the house and the balcony, RTX 4090)
+  after three fixes, each measured by the run after it:
+  - *Copies between two depth formats* (D32S8 -> D32): plane by plane through a buffer (copysub.rs); the
+    `WRITE_INVALID` past a 15 MiB image is gone (run 200720: 115 such copies, in the world to the end).
+  - *Buffer-view alignment by kind* (bufview.rs `view_align`): the 4090's limits are storage 16, texel 16,
+    uniform 64; vkback used 64 for every view, so every shader view off 64 bytes took an exact copy, its 256 MiB
+    filled and later views were null: 1.7 million "without room for a copy" in 3 minutes, a black world at
+    2 fps (run 201600). With SRV/UAV at 16 and CBVs at 64: 7.9-11 fps in the world, no such error (run 201909).
+  - *The page pool's window held from the process's start* (victory-hle umem.rs `hold_pool_window`): reserved
+    when the pool was made, its address (0x40_0000_0000) was taken in one run of four (os error 487, run
+    201909); the pool stayed on sections umem does not back and 38 million views over it were null (a red
+    picture). Held first thing in `run`, it is umem's in every run since.
+  Left: textures that show noise (a tattooed arm; BCPack textures without the tables are the first suspect,
+  `VICTORY_BCPACK_TABLES` is not set), the read fault (`READ_INVALID` in vkback's object range, runs 201147 and
+  202438), and the frame rate.
 - Two other Windows + NVIDIA efforts, for comparison (read 2026-11-30): readmet3xt-lab/foxhound runs the title
   through host D3D12 on RTX; its victory-shader has `with_pair_meetings` (the two host waves of each console
   wave meet on their own in a group of several console waves), which this tree lacks and which the refusal

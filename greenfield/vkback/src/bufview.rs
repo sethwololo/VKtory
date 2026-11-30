@@ -26,13 +26,13 @@ impl VulkanBackend {
         // form read null with the slot).
         let at = base + off;
         let kind = if srv { 0 } else { 1 };
-        if typed && at % self.texel_align() != 0 && at % self.view_align() == 0 {
+        if typed && at % self.texel_align() != 0 && at % self.view_align(false) == 0 {
             // A texel form off its alignment gets an exact copy, only where the view itself is
             // located: found now, not aside.
             if self.write_buffer(index, slot_addr, kind, at, len, entry, false, true, None, true) {
                 self.exact_texel(index, srv, format);
             }
-        } else if !self.write_buffer(index, slot_addr, kind, at, len, entry, false, true, typed.then_some((srv, format)), false) && typed && at % self.view_align() != 0 {
+        } else if !self.write_buffer(index, slot_addr, kind, at, len, entry, false, true, typed.then_some((srv, format)), false) && typed && at % self.view_align(false) != 0 {
             self.exact_texel(index, srv, format);
         }
     }
@@ -116,7 +116,7 @@ impl VulkanBackend {
         // byte (a buffer descriptor's base is a byte address): it gets a copy of its bytes, copied
         // before every op that reads it, an unordered one written back where changed
         // (`exact_view`); over no title memory it is null.
-        if addr % self.view_align() != 0 {
+        if addr % self.view_align(cbv) != 0 {
             stride_now(self);
             self.write_null_slot(index);
             if u64::from(index) >= SLOT_STRIDES_COUNT {
@@ -142,10 +142,15 @@ impl VulkanBackend {
         made == descjob::Located::Yes
     }
 
-    /// Offset alignment of a storage or uniform buffer view (a CBV is both: binding 6 and its raw twin). RADV: 4.
-    pub(crate) fn view_align(&self) -> u64 {
+    /// Offset alignment of a buffer view's descriptors: storage buffers (an SRV or UAV, and every raw twin),
+    /// and for a CBV the uniform buffer too (binding 6 and its raw twin). RADV: 4 for both. NVIDIA (4090):
+    /// storage 16, uniform 64; with one alignment for all, every shader view off 64 bytes took an exact copy
+    /// (`exact_view`), its 256 MiB filled entering the world and the views past it were null (Windows runs
+    /// 2026-11-30: 1.7 million "without room for a copy" in 3 minutes, a black world at 2 fps).
+    pub(crate) fn view_align(&self, cbv: bool) -> u64 {
         let l = &self.d.limits;
-        l.min_storage_buffer_offset_alignment.max(l.min_uniform_buffer_offset_alignment).max(4)
+        let storage = l.min_storage_buffer_offset_alignment.max(4);
+        if cbv { storage.max(l.min_uniform_buffer_offset_alignment) } else { storage }
     }
 
     /// Offset alignment of a texel buffer view.

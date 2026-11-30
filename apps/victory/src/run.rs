@@ -49,6 +49,9 @@ pub fn run(
 
     if execute {
         check_cpu_features()?;
+        // Windows itself: the page pool's window before anything else takes its address (umem.rs).
+        #[cfg(windows)]
+        victory_hle::modules::hold_pool_window();
     }
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();

@@ -477,14 +477,39 @@ fn reserve_window(len: usize) -> Option<usize> {
     Some(at)
 }
 
+/// The pool window's address range, held from the process's start ([`hold_pool_window`]); 0: not held.
+static HELD_WINDOW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Windows itself: holds the page pool's window (`codes::NATIVE_POOL_WINDOW`, [`POOL_SPACE`]) as a
+/// placeholder before anything else maps memory. Held only when the pool is made, the address was
+/// taken in one run of four (run 201909, os error 487): the pool's pages
+/// stayed on sections umem does not back, 38 million views over them were null and the picture red.
+/// Call it first thing in `run`; [`reserve_window_native`] takes the range.
+pub fn hold_pool_window() {
+    if !super::hostmem::native() {
+        return;
+    }
+    if let Some(at) = reserve_window_at(POOL_SPACE as usize) {
+        HELD_WINDOW.store(at, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 fn reserve_window_native(len: usize) -> Option<usize> {
-    use windows_sys::Win32::System::Memory::{MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, VirtualAlloc2};
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    let want = codes::NATIVE_POOL_WINDOW as usize;
     if len as u64 > codes::NATIVE_POOL_WINDOW_LEN {
         tracing::warn!(len, "umem: the page pool's window is longer than the windows made for it (codes.rs)");
         return None;
     }
+    let held = HELD_WINDOW.swap(0, std::sync::atomic::Ordering::Relaxed);
+    if held != 0 && len == POOL_SPACE as usize {
+        return Some(held);
+    }
+    reserve_window_at(len)
+}
+
+fn reserve_window_at(len: usize) -> Option<usize> {
+    use windows_sys::Win32::System::Memory::{MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, VirtualAlloc2};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let want = codes::NATIVE_POOL_WINDOW as usize;
     // SAFETY: a plain placeholder reservation at the agreed address.
     let at = unsafe {
         VirtualAlloc2(GetCurrentProcess(), want as *const c_void, len, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, std::ptr::null_mut(), 0)

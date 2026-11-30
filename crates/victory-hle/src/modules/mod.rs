@@ -40,6 +40,9 @@ pub mod xgameui;
 pub mod xmem;
 #[cfg(windows)]
 pub(crate) mod umem;
+/// Windows itself: the page pool's window held at the process's start (umem.rs).
+#[cfg(windows)]
+pub use umem::hold_pool_window;
 pub(crate) mod hostmem;
 #[cfg(windows)]
 pub(crate) mod memoutside;
