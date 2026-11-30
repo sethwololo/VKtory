@@ -15,7 +15,13 @@ use crate::{io, ir, resource, structure};
 /// `v_writelane_b32`, so `lower::scalar_splits` has its skip taken wave-wide, and the lanes
 /// outside EXEC then run the loop too.
 fn pop_loop() -> NativeProgram {
-    let words = [
+    native(&pop_loop_words(true))
+}
+
+/// The words of [`pop_loop`]; `read` is whether the loop's exit leads to vector code (the first-lane read and
+/// a `v_mov`), else to scalar code only.
+fn pop_loop_words(read: bool) -> Vec<u32> {
+    let mut words = vec![
         0x4A10_00FFu32, // v_add_nc_u32 v8, 100, v0
         100,
         0x7D82_0000, // v_cmp_lt_u32 vcc_lo, s0, v0
@@ -32,6 +38,15 @@ fn pop_loop() -> NativeProgram {
         0x7E0A_0206, // v_mov_b32 v5, s6
         0xBF81_0000, // s_endpgm
     ];
+    if !read {
+        // the exit goes to scalar code: s_mov_b32 s6, 0 / s_mov_b32 exec_lo, s13 / s_nop
+        words[11] = 0xBE86_0380;
+        words[13] = 0xBF80_0000;
+    }
+    words
+}
+
+fn native(words: &[u32]) -> NativeProgram {
     NativeProgram {
         stage: HwStage::Cs,
         wave64: false,
@@ -72,7 +87,6 @@ fn a_loop_lanes_outside_exec_run_is_taken_wave_wide_with_the_skip_around_it() {
     let st = structure::structure_wide(&p, &wide).expect("structure_wide");
     let loops = lower::lane_loops(&p, &st);
     assert_eq!(loops.len(), 1, "the loop's closing branch: {loops:?}");
-    assert!(!first_lane_guard(&p, &st), "the read counts the lanes that reach it");
     // the whole wave leaves together, and the read is of the first lane in EXEC
     let wide: HashSet<usize> = wide.union(&loops).copied().collect();
     let st = structure::structure_wide(&p, &wide).expect("structure_wide");
@@ -96,4 +110,88 @@ fn a_loop_lanes_outside_exec_run_is_taken_wave_wide_with_the_skip_around_it() {
         lower::TEST_HOST_WAVE.set(was);
         out.unwrap_or_else(|e| panic!("host waves of {host_wave}: {e}"));
     }
+}
+
+fn parts(native: &NativeProgram) -> (ir::Program, structure::Structured) {
+    let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+    let st = structure::structure(&p).expect("structure");
+    (p, st)
+}
+
+/// The whole of [`super::emit`] on the pop's shape: the loop's branches are wave-wide (a vote of the wave:
+/// `lower::wave_wide`), the first-lane read keeps its EXEC guard, and nothing is reported as kept per lane;
+/// the form without the loops translates to something else.
+#[test]
+fn emit_takes_the_loop_with_the_skip_and_reports_nothing_kept() {
+    let native = pop_loop();
+    let (p, st) = parts(&native);
+    let skip = lower::scalar_splits(&p, &st).expect("splits")[0];
+    let loops = lower::lane_loops(&p, &structure::structure_wide(&p, &HashSet::from([skip])).unwrap());
+    let wide: HashSet<usize> = HashSet::from([skip]).union(&loops).copied().collect();
+    let st_wide = structure::structure_wide(&p, &wide).unwrap();
+    assert!(loops.iter().all(|b| st_wide.wide.contains(b) && st_wide.wave_any[*b].is_some()), "wave votes");
+    assert!(first_lane_guard(&p, &st_wide));
+    let bytes = crate::dxbc::build(&[]);
+    let c = crate::dxbc::Container::parse(&bytes).expect("container");
+    let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+    let io = io::raise(&p, &native).unwrap();
+    let out = super::emit(&c, &native, &p, &st, &io, &res).expect("emit");
+    assert_eq!(out.kept_per_lane, None);
+    let plain = super::widen(&c, &native, &p, &[skip], false, false).expect("plain form").0;
+    let wider = super::widen(&c, &native, &p, &[skip], false, true).expect("wider form").0;
+    assert_eq!(out.dxil, wider.dxil, "emit gives the wider form");
+    assert_ne!(out.dxil, plain.dxil, "the loops make a difference");
+}
+
+/// A loop whose exit leads to scalar code only, and one no lane outside EXEC runs, stay per lane: what
+/// the narrowing of `lane_loops` rests on (taking every EXEC-guarded loop wave-wide changed 920 of the
+/// store's 2,734 compute programs).
+#[test]
+fn loops_without_a_stale_read_behind_them_or_without_lanes_outside_exec_stay_per_lane() {
+    // exit to scalar code only
+    let native = native(&pop_loop_words(false));
+    let (p, st) = parts(&native);
+    let skip = (0..p.blocks.len())
+        .find(|&b| p.blocks[b].insts.last().is_some_and(|i| i.name() == "s_cbranch_execz"))
+        .expect("the skip");
+    let st_wide = structure::structure_wide(&p, &HashSet::from([skip])).unwrap();
+    assert!(!lower::loop_branches(&p, &st_wide).is_empty(), "a loop the wave could take together");
+    assert!(lower::lane_loops(&p, &st_wide).is_empty(), "no vector code behind the loop");
+    // no lane outside EXEC: all 32 lanes loop (no skip, no saveexec)
+    let native = native_all_lanes();
+    let (p, st) = parts(&native);
+    assert!(!lower::loop_branches(&p, &st).is_empty(), "a loop the wave could take together");
+    assert!(lower::lane_loops(&p, &st).is_empty(), "no EXEC-guarded body");
+}
+
+fn native_all_lanes() -> NativeProgram {
+    native(&[
+        0x7E10_0201, // v_mov_b32 v8, s1
+        0x4A10_10C1, // L: v_add_nc_u32 v8, -1, v8
+        0x7D08_1081, //    v_cmp_gt_i32 vcc_lo, 1, v8
+        0xBF86_FFFD, //    s_cbranch_vccz L
+        0x7E0C_0508, // v_readfirstlane_b32 s6, v8
+        0x7E0A_0206, // v_mov_b32 v5, s6
+        0xBF81_0000, // s_endpgm
+    ])
+}
+
+/// The choice between the two forms: the wider one when it completes; else the plain one, saying why the
+/// wider one was refused; when neither completes, the plain one's error.
+#[test]
+fn the_plain_form_is_taken_where_the_wider_is_refused() {
+    use crate::ShaderError::Unsupported;
+    let refused = || Unsupported { offset: 0, what: "a wave-wide branch where not every lane runs" };
+    let other = || Unsupported { offset: 0, what: "something else" };
+    let (r, why) = super::prefer_wider(Ok((1, Some(32))), || panic!("not asked"), false);
+    assert!(matches!(r, Ok((1, _))) && why.is_none());
+    let (r, why) = super::prefer_wider(Err(refused()), || Ok((2, Some(32))), false);
+    assert!(matches!(r, Ok((2, _))));
+    assert!(why.is_some_and(|w| w.contains("not every lane runs")));
+    // a wider form that needs 64-lane waves on a host of 32 is refused too
+    let (r, why) = super::prefer_wider(Ok((1, Some(64))), || Ok((2, Some(32))), true);
+    assert!(matches!(r, Ok((2, _))) && why.is_some());
+    // neither completes: the plain form's error
+    let (r, why) = super::prefer_wider::<u32>(Err(refused()), || Err(other()), false);
+    assert!(matches!(r, Err(Unsupported { what: "something else", .. })) && why.is_none());
 }

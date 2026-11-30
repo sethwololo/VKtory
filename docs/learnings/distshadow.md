@@ -19,7 +19,7 @@ Agent distshadow, branch greenfield/distshadow (worktree <checkout>). Data:
   node fetches under such bases.
 - **Fix (b33b3d1cd):** `scalar_splits` names every per-lane branch whose region holds a lane write or read by number;
   `emit` takes it wave-wide; `v_writelane_b32` takes no EXEC guard (`Lower::valu`). Parked scalars (`ir::unspill`) are
-  moves before this and do not count. Both walkers: 0 -> 11 and 13 wave-wide branches. TRANSLATOR_VERSION 10.
+  moves before this and do not count. Both walkers: 0 -> 11 and 13 wave-wide branches (superseded by the pop-loop fix below: 37 and 45). TRANSLATOR_VERSION 10.
 - **scalar_splits gathers its per-block facts once** (4ec057829): cross-block scalar reads, scalar joins whose values
   differ, lane-op blocks; each region test walks those lists. Same DXIL store-wide; all 2,734 store compute shaders
   translate in 510 s instead of main's 788 s (one translate-dir per shader, 1 thread, 6 at a time, under the build
@@ -34,6 +34,10 @@ Agent distshadow, branch greenfield/distshadow (worktree <checkout>). Data:
   counts each pipeline made with such a program (umem::loud::fail). Row wavewide-desc.
 - **Why up-shader-2's scalar_splits missed it:** it counted only SGPR/SCC writes; writelane writes a VGPR lane. Rule 21
   now asks for the class from the ISA; the table is in the check file (DPP/swizzle inactive sources stay open).
+
+- **Pop loops of lanes outside EXEC (follow-up below):** with the lane writes fixed the LDS stack pops still returned
+  stale pointers; `lane_loops` takes their `vccz`/`vccnz` loops wave-wide too. TRANSLATOR_VERSION 11. *Solid* for the
+  mechanism (SPIR-V, unit test, store diff); the game run is open.
 
 ## Tools
 
@@ -62,23 +66,25 @@ Agent distshadow, branch greenfield/distshadow (worktree <checkout>). Data:
 ## Follow-up: the LDS stack pops of lanes outside EXEC (2026-11-30)
 
 - **Symptom (hw-bvh traces):** with the lane writes fixed, a1b20bc4 still tested wild node pointers (floats such as
-  0x43a00000, the pop at 0x2768 reading LDS slot 484 of 512). The console caps its LDS stack: every push checks
-  `s_add_i32 s26, sp, 2; s_cmpk_gt_i32 s26, 0x100` (ISA 0x1acc, 0xa34, 0x2e84, 0x3ee0), and the pops
-  (0x16c0, 0x2750 and the other two copies, ds_read2 at 0x16d8, 0x2768, 0x3ae8, 0x4b78: `v_cmp_gt_i32 vcc, 1, v30; s_cbranch_vccnz empty; ... v_cmp_ne_u32 vcc, 0, v32;
-  s_cbranch_vccz loop; v_readfirstlane sp/ptr`) never go past it. The pushes are right; the pop's result was stale.
+  0x43a00000; the pop at 0x2768 read LDS slot 484 of 512). The console caps its LDS stack: every push checks
+  `s_add_i32 s26, sp, 2; s_cmpk_gt_i32 s26, 0x100` (ISA 0x1acc, 0xa34, 0x2e84, 0x3ee0), so the pushes are right. The
+  pops are the loops at 0x16c0 and 0x2750 and two more copies (`ds_read2_b32` at 0x16d8, 0x2768, 0x3ae8, 0x4b78):
+  `v_cmp_gt_i32 vcc, 1, v30; s_cbranch_vccnz empty; ...; v_cmp_ne_u32 vcc, 0, v32; s_cbranch_vccz loop;
+  v_readfirstlane sp/ptr`. Their result was stale.
 - **Cause:** `scalar_splits` takes the region around the walker wave-wide, so lanes outside EXEC (pixels that need no
-  shadow ray) run the pop loop. Its two branches stayed per lane: `vccz` loops back when `!(vcc & exec)`, which is true
-  in a lane outside EXEC, so that lane spun to the loop limit (4,096, then left as if found) while the lanes in EXEC left.
-  Behind the loop `structure` had derived "EXEC holds in every lane that arrives" from the exit taken on `vcc & exec`,
-  so the `v_readfirstlane_b32` of the popped stack pointer and node pointer got no EXEC guard: `WaveReadLaneFirst` took
-  lane 0's value, and lane 0 outside EXEC holds a stale v29/v30 (an `image_bvh_intersect_ray` result: a float or a node
+  shadow ray) run the pop loop. Its two branches stayed per lane: `vccz` loops back when `!(vcc & exec)`, true in a
+  lane outside EXEC, so that lane spun to the loop limit (4,096, then left as if found) while the lanes in EXEC left.
+  Behind the loop `structure` derived "EXEC holds in every lane that arrives" from the exit taken on `vcc & exec`, so
+  the `v_readfirstlane_b32` of the popped sp and node pointer got no EXEC guard: `WaveReadLaneFirst` took lane 0's
+  value, and lane 0 outside EXEC holds a stale v29/v30 (an `image_bvh_intersect_ray` result: a float or a node
   pointer). The console reads the first lane of EXEC.
-- **Fix:** `lower::lane_loops` names the per-lane loop-closing and loop-leaving branches on VCC (known wave meaning) of a loop that
-  holds EXEC-guarded vector code and leaves to unguarded vector code, once some branch is wave-wide; `emit` and `widen` take them wave-wide too (`waveAnyTrue` /
-  `waveAllTrue`, lanes outside EXEC leave with the rest, the first-lane read keeps its EXEC guard). The form without them
-  is tried when the wider one is refused. a1b20bc4: 29 -> 37 wave-wide branches (the four pops). TRANSLATOR_VERSION 11.
-  Test: `emit::lane_loop_tests` (structure and lowering on a 32-lane snippet of the pop's shape).
+- **Fix:** once some branch is wave-wide, `lower::lane_loops` names the per-lane `vccz`/`vccnz` branches of a loop
+  that holds EXEC-guarded vector code and leaves to unguarded vector code; `emit` and `widen` take them wave-wide
+  (`waveAnyTrue`/`waveAllTrue`; lanes outside EXEC leave with the rest; the read keeps its EXEC guard). Where that
+  form is refused the one without them is taken and `kept_per_lane` says so. a1b20bc4: 29 -> 37 wave-wide branches.
+  TRANSLATOR_VERSION 11. Test: `emit::lane_loop_tests`.
 - **Whole-store diff (rule 15, compute programs of the shader store, translate-dir old vs new):** 12 of 2,734 change
-  (a1b20bc4, e8c96235 and ten others), no new failure, no "could not be taken wave-wide" fallback. A first criterion
-  (any EXEC-guarded loop) changed 920; the branch must close on VCC and the loop's exit target hold unguarded vector code.
+  (a1b20bc4, e8c96235, the CS_TraceShadowRays_* family, CS_ResolveVBuffer, CS_DefragHeap_ComputeRelocations,
+  CS_MultipleScattering), no new failure, no fallback. A first criterion (any EXEC-guarded loop) changed 920; the
+  branch must close on VCC and the loop's exit target hold unguarded vector code.
   Not run: a game run.
