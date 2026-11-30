@@ -341,7 +341,13 @@ impl VulkanBackend {
 
     /// Live: waits for `id` until it is made (or failed, or [`STUCK`]); nothing is dropped.
     pub(crate) fn wait_made(&mut self, id: u64) -> Result<(), NotMade> {
+        let (began, mut told) = (Instant::now(), false);
         loop {
+            if !told && began.elapsed() >= crate::xlate::LONG_WAIT {
+                told = true;
+                let on = self.making.get(&id).map(|(n, _)| *n);
+                umem::loud::fail("a draw waits long for its pipeline being made", || format!("vkback: pipeline {id:#x}: making entry {on:?}, workers idle or busy elsewhere"));
+            }
             self.collect_made(Duration::ZERO);
             if self.built.contains_key(&id) {
                 return Ok(());

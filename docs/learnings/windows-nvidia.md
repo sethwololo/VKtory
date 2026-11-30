@@ -8,7 +8,9 @@ Every number below comes from this machine. Probes: `greenfield/tools/winmem-pro
 
 ## Current state (2026-11-30)
 
-- Nothing runs on Windows yet. Device capabilities and the title-memory model are probed (below).
+- The title boots, plays its intro and reaches the world on Windows (runs of 2026-11-30, below); there it loses
+  the device on a write through a wild pointer (`WRITE_INVALID` past the title window), and its first frames
+  wait long for shader translations on a cold store. *Superseded 2026-11-30:* "nothing runs on Windows yet".
 - **Title memory can work as umem's Linux model, sparse windows included** (`sparse-any`, `window`): on Linux,
   dma-buf memory is mmapped at the title address and bound into sparse windows at `title address + bias`. Here:
   - CPU side: Vulkan memory of the kind's type, exported as a Win32 handle and mapped by Windows at the title
@@ -264,3 +266,28 @@ On NVIDIA a GPU access at an address nothing is bound to loses the device, where
 on: every such bug the reference tolerates is fatal here. `VK_EXT_device_fault` is now on: at the first device
 loss vkback logs each fault's kind and address (host.rs `report_fault`). The GPU-assisted validation layer
 disabled itself here (internal error) and then crashed; it is no help with descriptor buffers and sparse windows.
+
+## Entering the world: the shader wait and the next device loss (2026-11-30) - *Partial* (cause of the long waits in runs 190029-191934 not settled)
+
+- **translate-dir panicked on every failing translation** (runs before 185033: "0 shaders translated in this run", the
+  title behind "Compiling shaders" forever): it wrote `failures.tsv` into an output folder it made only on
+  success. Fix: the folder first (translate/src/main.rs). Run 185033 translated 1,243 shaders.
+- **"Compiling shaders N/M" is vkback's own line** (pipewait.rs), shown while a draw waits for its pipeline. A
+  stack dump of a run stuck behind it (`cdb`, run 191934) had the renderer in that wait loop, every
+  translation and pipeline worker idle, and the GPU idle (nvidia-smi, 1 %). Run 192512 got past it after
+  71.7 s ("271/273 of the frame's made") with 327 shaders translated in the run: a cold store for the world's
+  first frame. Runs 190029-191934 translated 0 and did not get past in minutes; why is not known. Added to say
+  it next time: a draw waiting 5 s for its translations or its pipeline is reported at once with each
+  shader's state (lib.rs, xlate.rs `pending_report`, pipewait.rs `wait_made`), and queues holding work 3 s
+  with no present report what they wait for (live.rs `report_held`).
+- **Next device loss, at present 883 (run 192512): `WRITE_INVALID` at title address 0x24_6170_0000**, past the
+  title window (2^37). Some program wrote through a wild pointer; which one is not known. Candidates, none
+  measured: the five compute programs that do not run here (three need 64 lanes, two do not translate for a
+  32-lane host) leaving data other programs read, and the programs kept per lane ("lane writes lost").
+- Two other Windows + NVIDIA efforts, for comparison (read 2026-11-30): readmet3xt-lab/foxhound runs the title
+  through host D3D12 on RTX; its victory-shader has `with_pair_meetings` (the two host waves of each console
+  wave meet on their own in a group of several console waves), which this tree lacks and which the refusal
+  "wave-wide branches in a thread group of several console waves" asks for. nevasouls/VKtory-NVIDIA (branch
+  `nvidia`, RTX 3080) has not run the title; it backs title memory with host-pointer imports and measured the
+  GPU reading them at 25.4 GB/s against 229.7 GB/s for device-local memory, which the exported device-local
+  memory here avoids.

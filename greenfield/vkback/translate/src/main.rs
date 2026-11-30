@@ -86,6 +86,9 @@ fn main() {
         return;
     }
     let (inp, out) = (PathBuf::from(first), PathBuf::from(a.next().unwrap()));
+    // The output folder even when nothing translates: failures.tsv goes there, and is what the caller reads
+    // for why (writing it into a folder that was never made panicked and hid every failure).
+    fs::create_dir_all(&out).unwrap();
     let files: Vec<_> = fs::read_dir(&inp).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "bin")).collect();
     let results: Vec<(String, String, Result<(), String>)> = files.par_iter().map(|p| {
         let name = p.file_stem().unwrap().to_string_lossy().to_string();

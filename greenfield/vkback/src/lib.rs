@@ -2332,11 +2332,7 @@ impl VulkanBackend {
         // (pipeline/host.rs:502-504 `s.translated()?` in `HostPipeline::new`) and `ready` drops past
         // `wait_budget` (pipeline/make.rs:352-401, 433-490); vkback does not drop (pipewait.rs).
         if self.live {
-            while self.translations_pending(&info, wait)? {
-                if !wait || !self.wait_translation("wait: shaders translating") {
-                    return Err(pipewait::NotMade::Being(pipewait::Being::Translating));
-                }
-            }
+            self.await_translations(id, &info, wait)?;
         }
         let rect_gs = if self.rect_refused.contains(&id) { None } else { self.rect_stage(&info, wait)? };
         self.building = id;

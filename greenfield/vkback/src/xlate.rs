@@ -47,6 +47,10 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+/// A draw's wait for its pipeline past this is said at once (rule 32) with what it waits for; it
+/// still waits until [`STUCK`].
+pub(crate) const LONG_WAIT: Duration = Duration::from_secs(5);
+
 /// A keyed job that is not done (a done job has no entry: the cache has its result).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Job {
@@ -242,6 +246,39 @@ impl VulkanBackend {
     /// Whether any is not done yet. A shader whose container is not known yet
     /// (`live::container_queue` hashes them) counts as pending. Asks memory only: no file or
     /// database is touched here. `Err`: a translation failed, or runs past `STUCK`.
+    /// Live: until pipeline `id`'s shaders are translated (`wait`), or whether they are (not
+    /// `wait`: `Being::Translating` if not). A wait past [`LONG_WAIT`] is said once, with each
+    /// shader's state ([`Self::pending_report`]).
+    pub(crate) fn await_translations(&mut self, id: u64, info: &PipelineInfo, wait: bool) -> Result<(), NotMade> {
+        let (began, mut told) = (Instant::now(), false);
+        while self.translations_pending(info, wait)? {
+            if wait && !told && began.elapsed() >= LONG_WAIT {
+                told = true;
+                let what = self.pending_report(info);
+                umem::loud::fail("a draw waits long for its pipeline's translations", || format!("vkback: pipeline {id:#x}: {what}"));
+            }
+            if !wait || !self.wait_translation("wait: shaders translating") {
+                return Err(NotMade::Being(Being::Translating));
+            }
+        }
+        Ok(())
+    }
+
+    /// What a draw waiting for `info`'s translations waits for, shader by shader (a wait past
+    /// [`LONG_WAIT`], said once: Windows runs of 2026-11-30 showed "Compiling shaders 93/96" for
+    /// minutes with every worker idle).
+    pub(crate) fn pending_report(&self, info: &PipelineInfo) -> String {
+        let mut parts = vec![];
+        for (stage, idx) in &info.shaders {
+            let (cstage, hash) = self.cfg.shaders[*idx as usize].clone();
+            let ready = self.cfg.tools.ready(&cstage, &hash).is_some();
+            let container = self.cfg.tools.container_written(&cstage, &hash);
+            let job = state(&self.translating, &hash);
+            parts.push(format!("{stage} {cstage}-{hash}: ready {ready}, container {container}, job {job:?}"));
+        }
+        parts.join("; ")
+    }
+
     pub(crate) fn translations_pending(&mut self, info: &PipelineInfo, front: bool) -> Result<bool, NotMade> {
         let mut pending = false;
         for (_, idx) in &info.shaders {

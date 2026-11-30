@@ -221,6 +221,9 @@ pub struct Live {
     label_writes: HashMap<u64, (u64, u64)>,
     /// Holds made, waits passed unmet at a present.
     pub wait_stats: (u64, u64),
+    /// Since when queues hold something with no present between (`poll_held`'s report of a hold that
+    /// does not end), and whether that hold was reported.
+    held_since: Option<(std::time::Instant, bool)>,
     /// While `<VKB_LIVE_SHOT>.trace` exists: every list call of the next frame goes to `<shot>.trace.txt`.
     trace: Option<std::fs::File>,
     /// The texture the frame's last barrier hands to the display (layout 31): what the title
@@ -341,6 +344,7 @@ impl Live {
             fence_values: HashMap::new(),
             label_writes: HashMap::new(),
             wait_stats: (0, 0),
+            held_since: None,
             trace: None,
             present_hint: None,
             rdc_on: false,
@@ -713,6 +717,7 @@ impl Live {
                 // for (a wait is not kept across frames).
                 let t0 = crate::tick::Tick::now();
                 self.release(true);
+                self.held_since = None;
                 self.be.pf("present: release what queues hold behind waits", t0);
                 crate::lat::ev("present", self.stats.presents + 1, 0);
                 // The presenter's blit and vkQueuePresent follow the frame's work on the submission
@@ -791,8 +796,68 @@ impl Live {
     /// Runs what queues hold as far as it can (the renderer's idle tick: a remap may be done while no
     /// event comes, e.g. the title waits for a fence behind it).
     pub fn poll_held(&mut self) {
-        if !self.held.is_empty() {
-            self.release(false);
+        if self.held.is_empty() {
+            self.held_since = None;
+            return;
+        }
+        self.release(false);
+        if self.held.is_empty() {
+            self.held_since = None;
+            return;
+        }
+        let (since, told) = *self.held_since.get_or_insert((std::time::Instant::now(), false));
+        // A hold no present ends: the title waits for something behind it (a fence its queue signals
+        // after the wait), and a wait whose value never comes stops the title (Windows run
+        // 20261130-190029: the picture stopped, the renderer idle). Said once per hold, with what each
+        // queue waits for and what memory holds there.
+        if !told && since.elapsed() > std::time::Duration::from_secs(3) {
+            self.held_since = Some((since, true));
+            self.report_held();
+        }
+    }
+
+    /// What each queue holds, front first: the waits and what memory says at their addresses.
+    fn report_held(&mut self) {
+        let done = self.be.completed_serial();
+        let submitted = self.be.submitted_serial();
+        let mut lines = vec![format!(
+            "vkback live: ERROR queues hold work for over 3 s with no present (GPU serial done {done}, submitted {submitted}); what they wait for:"
+        )];
+        for (q, h) in &self.held {
+            let kinds: Vec<&str> = h
+                .iter()
+                .map(|x| match x {
+                    Held::Part { .. } => "part",
+                    Held::Signal { .. } => "signal",
+                    Held::Wait { .. } => "wait",
+                    Held::Remap { .. } => "remap",
+                })
+                .collect();
+            let front = match h.front() {
+                Some(Held::Part { list, gate, .. }) => {
+                    let ws: Vec<String> = gate
+                        .iter()
+                        .map(|w| {
+                            let n = if w.wide { 8 } else { 4 };
+                            let mut raw = [0u8; 8];
+                            let now = if peek_small(w.address, &mut raw[..n]) { format!("{:#x}", u64::from_le_bytes(raw)) } else { "unreadable".into() };
+                            let label = self.label_writes.get(&w.address).map_or(String::new(), |(v, s)| format!(", last label write {v:#x} at serial {s}"));
+                            format!("{:#x} op {} value {:#x}{} holds {now}{label}", w.address, w.op, w.value, if w.wide { " (64-bit)" } else { "" })
+                        })
+                        .collect();
+                    format!("list {list:#x} behind value waits [{}]", ws.join("; "))
+                }
+                Some(Held::Wait { fence, value }) => {
+                    format!("fence {fence:#x} to reach {value:#x} (signalled so far {:#x})", self.fence_values.get(fence).copied().unwrap_or(0))
+                }
+                Some(Held::Remap { seq, released }) => format!("page-mapping copy {seq} (handed over: {})", released.is_some()),
+                Some(Held::Signal { fence, value }) => format!("signal {fence:#x} = {value:#x}"),
+                None => "nothing".into(),
+            };
+            lines.push(format!("vkback live:   queue {q:#x} holds {} ({}): front {front}", h.len(), kinds.join(" ")));
+        }
+        for l in &lines {
+            (self.log)(l);
         }
     }
 
