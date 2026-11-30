@@ -12,6 +12,14 @@ use ash::vk;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 static MAX_LANES: AtomicU32 = AtomicU32::new(64);
+/// Whether the device offers D16_UNORM_S8_UINT as a depth/stencil attachment (RADV does; NVIDIA does not, and
+/// its driver divides by zero inside vkCreateImage when asked for one: Windows run 20261130-180637).
+static D16S8: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether the console's D16_UNORM_S8_UINT can be the device's own format (fmt.rs).
+pub fn d16s8() -> bool {
+    D16S8.load(Relaxed)
+}
 
 /// The widest subgroup the device runs (64 until [`set_from_device`] says otherwise).
 pub fn max_lanes() -> u32 {
@@ -27,6 +35,13 @@ pub fn set_from_device(instance: &ash::Instance, pdev: vk::PhysicalDevice, log: 
     // SAFETY: a property query of the device in use.
     unsafe { instance.get_physical_device_properties2(pdev, &mut p2) };
     let vendor = p2.properties.vendor_id;
+    // SAFETY: as above.
+    let ds = unsafe { instance.get_physical_device_format_properties(pdev, vk::Format::D16_UNORM_S8_UINT) };
+    let d16s8 = ds.optimal_tiling_features.contains(vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT);
+    D16S8.store(d16s8, Relaxed);
+    if !d16s8 {
+        log("vkback: the device has no D16_UNORM_S8_UINT: the console's D16S8 images are D32_SFLOAT_S8_UINT here (as D24S8 on RADV, fmt.rs): depth kept with more precision than the console's 16 bits");
+    }
     let max = ssc.max_subgroup_size;
     MAX_LANES.store(max, Relaxed);
     if max >= 64 {
@@ -47,4 +62,46 @@ pub fn set_from_device(instance: &ash::Instance, pdev: vk::PhysicalDevice, log: 
         }
     }
     log(&format!("vkback: the device runs subgroups of up to {max} lanes (vendor {vendor:#06x}): translating for a {max}-lane host, exact forms only (VICTORY_WAVE_LOCAL=idiom)"));
+}
+
+/// After a device loss: what the device says of it (`VK_EXT_device_fault`, where the device offers it): each
+/// fault's kind and address, and the driver's description, one line each through `log`. Once per process.
+pub fn report_fault(instance: &ash::Instance, dev: &ash::Device, log: &mut dyn FnMut(&str)) {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, Relaxed) {
+        return;
+    }
+    let f = ash::ext::device_fault::Device::new(instance, dev);
+    let mut counts = vk::DeviceFaultCountsEXT::default();
+    // SAFETY: a query on a lost device, which this extension is for; the first call only counts.
+    let r = unsafe { (f.fp().get_device_fault_info_ext)(dev.handle(), &mut counts, std::ptr::null_mut()) };
+    if r != vk::Result::SUCCESS && r != vk::Result::INCOMPLETE {
+        log(&format!("vkback: device fault info: {r} (VK_EXT_device_fault not enabled, or nothing to say)"));
+        return;
+    }
+    let mut addresses = vec![vk::DeviceFaultAddressInfoEXT::default(); counts.address_info_count as usize];
+    let mut vendors = vec![vk::DeviceFaultVendorInfoEXT::default(); counts.vendor_info_count as usize];
+    let mut info = vk::DeviceFaultInfoEXT::default();
+    info.p_address_infos = addresses.as_mut_ptr();
+    info.p_vendor_infos = vendors.as_mut_ptr();
+    counts.vendor_binary_size = 0;
+    // SAFETY: arrays as long as the counts say.
+    let r = unsafe { (f.fp().get_device_fault_info_ext)(dev.handle(), &mut counts, &mut info) };
+    let text = |b: &[std::ffi::c_char]| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned();
+    log(&format!("vkback: DEVICE FAULT ({r}): {}; {} address infos, {} vendor infos", text(&info.description), counts.address_info_count, counts.vendor_info_count));
+    for a in addresses.iter().take(counts.address_info_count as usize) {
+        let lo = a.reported_address & !(a.address_precision.saturating_sub(1));
+        log(&format!(
+            "vkback: device fault address {:?} at {:#x} (precision {:#x}: {lo:#x}..{:#x}); minus the title bias {:#x}: {:#x}",
+            a.address_type,
+            a.reported_address,
+            a.address_precision,
+            lo + a.address_precision,
+            umem::BIAS_REQUEST,
+            a.reported_address.wrapping_sub(umem::BIAS_REQUEST)
+        ));
+    }
+    for v in vendors.iter().take(counts.vendor_info_count as usize) {
+        log(&format!("vkback: device fault vendor info: {} (code {:#x}, data {:#x})", text(&v.description), v.vendor_fault_code, v.vendor_fault_data));
+    }
 }

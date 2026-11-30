@@ -73,11 +73,15 @@ pub fn dxgi(f: u32, depth_ok: bool) -> Option<(F, u32)> {
         97 | 98 => (F::BC7_UNORM_BLOCK, 16),
         99 => (F::BC7_SRGB_BLOCK, 16),
         87 => (F::B8G8R8A8_UNORM, 4),
-        // Console formats (d3d12_x): D16_UNORM_S8_UINT and its depth and stencil views.
-        118 => (F::D16_UNORM_S8_UINT, 4),
-        119 if depth_ok => (F::D16_UNORM_S8_UINT, 4),
+        // Console formats (d3d12_x): D16_UNORM_S8_UINT and its depth and stencil views. A device without it
+        // (NVIDIA) gets D32_SFLOAT_S8_UINT, the depth/stencil format every device offers, as D24S8 above on
+        // RADV (bytes: the console's; host.rs `d16s8` says which, logged at start). Deviation: depth is kept
+        // with more precision than 16 bits, so tests between two values that round to one 16-bit value can
+        // differ from the console's.
+        118 => (d16s8_or_d32s8(), 4),
+        119 if depth_ok => (d16s8_or_d32s8(), 4),
         119 => (F::R16_UNORM, 2),
-        120 if depth_ok => (F::D16_UNORM_S8_UINT, 4),
+        120 if depth_ok => (d16s8_or_d32s8(), 4),
         120 => (F::R8_UINT, 1),
         91 => (F::B8G8R8A8_SRGB, 4),
         _ => {
@@ -305,4 +309,9 @@ mod tests {
         assert_eq!(dxgi(115, false).unwrap().1, 2);
         assert_eq!(dxgi(45, true).unwrap().0, F::D32_SFLOAT_S8_UINT);
     }
+}
+
+/// The device format for the console's D16_UNORM_S8_UINT (the comment at its arms above).
+fn d16s8_or_d32s8() -> F {
+    if crate::host::d16s8() { F::D16_UNORM_S8_UINT } else { F::D32_SFLOAT_S8_UINT }
 }

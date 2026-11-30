@@ -146,11 +146,17 @@ pub(crate) struct Ctx {
 /// `binding`: 2 UTB, 3 STB, 4/5 SSBO, 6 UBO. `addr` 0 gives the null descriptor.
 pub(crate) fn buf_blob(dbx: &ash::ext::descriptor_buffer::Device, dsz: &[u64; 7], binding: u32, addr: u64, range: u64, format: vk::Format) -> Blob {
     let ai = vk::DescriptorAddressInfoEXT::default().address(addr).range(range).format(format);
+    // Address 0 (and a view of no bytes, which D3D reads as zeros like a null view) is the null descriptor
+    // (robustness2 nullDescriptor), which the spec asks for with a null info pointer (VUID-VkDescriptorAddressInfoEXT
+    // -nullDescriptor-08938, -range-08940). RADV made a null descriptor of address 0 with a range of 0 anyway;
+    // NVIDIA made a real one of address 0, and the first write through it lost the device (Windows run
+    // 20261130-183443: VK_EXT_device_fault WRITE_INVALID at 0).
+    let p: *const vk::DescriptorAddressInfoEXT<'_> = if addr == 0 || range == 0 { std::ptr::null() } else { &ai };
     let (ty, data) = match binding {
-        2 => (vk::DescriptorType::UNIFORM_TEXEL_BUFFER, vk::DescriptorDataEXT { p_uniform_texel_buffer: &ai }),
-        3 => (vk::DescriptorType::STORAGE_TEXEL_BUFFER, vk::DescriptorDataEXT { p_storage_texel_buffer: &ai }),
-        4 | 5 => (vk::DescriptorType::STORAGE_BUFFER, vk::DescriptorDataEXT { p_storage_buffer: &ai }),
-        _ => (vk::DescriptorType::UNIFORM_BUFFER, vk::DescriptorDataEXT { p_uniform_buffer: &ai }),
+        2 => (vk::DescriptorType::UNIFORM_TEXEL_BUFFER, vk::DescriptorDataEXT { p_uniform_texel_buffer: p }),
+        3 => (vk::DescriptorType::STORAGE_TEXEL_BUFFER, vk::DescriptorDataEXT { p_storage_texel_buffer: p }),
+        4 | 5 => (vk::DescriptorType::STORAGE_BUFFER, vk::DescriptorDataEXT { p_storage_buffer: p }),
+        _ => (vk::DescriptorType::UNIFORM_BUFFER, vk::DescriptorDataEXT { p_uniform_buffer: p }),
     };
     let mut out = Blob::new(dsz[binding as usize]);
     let g = vk::DescriptorGetInfoEXT::default().ty(ty).data(data);

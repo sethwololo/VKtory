@@ -228,3 +228,39 @@ reads the bytes the CPU wrote, and a GPU fill through the window is seen by the 
 
 With the two windows held, 300 plain allocations of 64 KiB to 16 MiB, half device-local and half host-visible,
 all land outside them.
+
+## First runs of the title on Windows (2026-11-30) - *Solid* (each fix checked by the next run)
+
+`scripts/play.ps1` runs (RTX 4090, 621.40; no BCPack tables, so BCPack reads fail loudly). In order, what stopped
+each run and the fix:
+1. **The title's own placeholders were made ordinary reservations** (`STATUS_BREAKPOINT`, run 175135-175724): the
+   title asks `XMemVirtualAlloc` for `MEM_RESERVE | MEM_RESERVE_PLACEHOLDER` without the 64 KiB page bits, then
+   splits it and maps physical pages into it. The grid path took it for memory umem was to back and, umem not
+   taking it, replaced it with an ordinary reservation; the views there were refused (487). Fix: the grid path
+   applies only to reservations the title did not ask as placeholders (xmem.rs `grid`).
+2. **D16_UNORM_S8_UINT does not exist on NVIDIA**, and its driver divides by zero inside `vkCreateImage` (no
+   error code; found with the validation layer, run 180637). Fix: D32_SFLOAT_S8_UINT there (fmt.rs), as RADV's
+   missing D24S8 already is.
+3. **Replacing a view of the grid is not atomic** (access violation in an HLE `memcpy`, run 180842): two threads
+   showing one page of the pool window at once made the second unmap and map again, and a write fell in
+   between. Fix: a table of what each grid page shows; showing the same again does nothing (os_windows.rs `GRID`).
+   Measured beside it: 16,384 views of 64 KiB per memory type map without refusal, ~13 us each (winmem-probe
+   `view-count`).
+4. **A sparse window placed late collided with the driver's own allocations** (DirectStorage writes failed,
+   2,492 retries, title stuck at load, run 181122): the pool window at 2^39 needed window 9 (GPU 832-896 GiB),
+   made at the HLE's pool creation, by then refused. Every 64 GiB slot below 1 TiB is accepted on its own
+   (winmem-probe `window-range`). Fix: the pool window at 2^38, its windows made at start with the title's
+   (codes.rs `NATIVE_POOL_WINDOW`).
+5. **victory-gpu's upload arenas were committed memory** (17 "not the card's memory", run 181720): umem maps only
+   into placeholders on Windows. Fix: placeholders there, committed in place if umem refuses (upload.rs).
+6. **Device loss: descriptors of address 0** (VK_EXT_device_fault `WRITE_INVALID` at 0, run 183443; also
+   `READ_INVALID` at 0x11e4f6000 entering the world in run 183008): texel-buffer descriptors were made with
+   address 0 and range 0, which RADV treats as null and the validation layer reports
+   (`VkDescriptorAddressInfoEXT-range-08940`, `-nullDescriptor-08938`; on upstream's list too). NVIDIA made real
+   descriptors of them. Fix: the spec's null descriptor, a null info pointer (descjob.rs `buf_blob`). Run
+   183850 then reached the world (414 draws, 591 dispatches a frame) with no device loss for 200 s.
+
+On NVIDIA a GPU access at an address nothing is bound to loses the device, where RADV logs a VM fault and goes
+on: every such bug the reference tolerates is fatal here. `VK_EXT_device_fault` is now on: at the first device
+loss vkback logs each fault's kind and address (host.rs `report_fault`). The GPU-assisted validation layer
+disabled itself here (internal error) and then crashed; it is no help with descriptor buffers and sparse windows.

@@ -166,6 +166,11 @@ extern "C" fn init(args: *mut c_void) -> i32 {
                 let queue = d.get_device_queue(m.queue_family(), 0);
                 *GPU.lock().unwrap() = Some(Gpu { queue, pool });
             }
+            // Windows: the HLE's pool window's sparse windows now, before the renderer allocates (codes.rs).
+            #[cfg(windows)]
+            if let Err(e) = m.reserve_windows(NATIVE_POOL_WINDOW, NATIVE_POOL_WINDOW_LEN) {
+                log_line(&format!("umem: ERROR the pool window's sparse windows were not made: {e}"));
+            }
             // The device's waves for the translator and the pipelines (vkback host.rs), before anything translates.
             vkback::host::set_from_device(m.instance(), m.physical_device(), &mut |s| log_line(s));
             c.o[1] = m.has_capture_replay() as u64;
@@ -768,6 +773,11 @@ fn watcher(dev: ash::Device, timeline: vk::Semaphore) {
             Err(vk::Result::TIMEOUT) => continue,
             Err(e) => {
                 log_line(&format!("vkback live: timeline wait failed ({e}); fences are answered at once from now on"));
+                if e == vk::Result::ERROR_DEVICE_LOST {
+                    if let Some(mem) = MEM.get() {
+                        vkback::host::report_fault(mem.instance(), mem.device(), &mut |s| log_line(s));
+                    }
+                }
                 let mut f = m.lock().unwrap_or_else(|p| p.into_inner());
                 f.done = u64::MAX;
                 f.submits.clear();
