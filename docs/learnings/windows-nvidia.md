@@ -9,8 +9,11 @@ Every number below comes from this machine. Probes: `greenfield/tools/winmem-pro
 ## Current state (2026-11-30)
 
 - The title boots, plays its intro and **renders the world** on Windows (2026-11-30, below): the house scene
-  at 8-11 fps, some textures noise (BCPack tables not set). A read fault still loses the device in some runs
-  (`READ_INVALID` in vkback's object range). *Superseded 2026-11-30:* "nothing runs on Windows yet".
+  at 8-11 fps in some runs and about 1 fps (780-930 ms of GPU a frame) in others, cause not measured. A read
+  fault still loses the device in some runs (`READ_INVALID` in vkback's object range).
+  *Superseded 2026-11-30:* "nothing runs on Windows yet".
+- **BCPack textures decode once `VICTORY_BCPACK_TABLES` names a tables file** (77,982 bytes, never in the repo):
+  the noise textures (a tattooed arm) were BCPack requests failing without it (run 204004, below).
 - **Title memory can work as umem's Linux model, sparse windows included** (`sparse-any`, `window`): on Linux,
   dma-buf memory is mmapped at the title address and bound into sparse windows at `title address + bias`. Here:
   - CPU side: Vulkan memory of the kind's type, exported as a Win32 handle and mapped by Windows at the title
@@ -308,7 +311,7 @@ disabled itself here (internal error) and then crashed; it is no help with descr
     picture). Held first thing in `run`, it is umem's in every run since.
   Left: textures that show noise (a tattooed arm; BCPack textures without the tables are the first suspect,
   `VICTORY_BCPACK_TABLES` is not set), the read fault (`READ_INVALID` in vkback's object range, runs 201147 and
-  202438), and the frame rate.
+  202438), and the frame rate. *Superseded 2026-11-30:* the noise was the missing tables (next section).
 - Two other Windows + NVIDIA efforts, for comparison (read 2026-11-30): readmet3xt-lab/foxhound runs the title
   through host D3D12 on RTX; its victory-shader has `with_pair_meetings` (the two host waves of each console
   wave meet on their own in a group of several console waves), which this tree lacks and which the refusal
@@ -316,3 +319,27 @@ disabled itself here (internal error) and then crashed; it is no help with descr
   `nvidia`, RTX 3080) has not run the title; it backs title memory with host-pointer imports and measured the
   GPU reading them at 25.4 GB/s against 229.7 GB/s for device-local memory, which the exported device-local
   memory here avoids.
+
+## BCPack textures with the tables (2026-11-30) - *Solid* (one run; screenshots of the house and the balcony)
+
+- **The noise textures were BCPack textures left undecoded.** Without `VICTORY_BCPACK_TABLES` every BCPack
+  request fails (run 202438: "BCPack requests fail: VICTORY_BCPACK_TABLES is not set" at start-up), and the
+  destination keeps whatever was in it. With a tables file set (run 204004, `play.ps1 -Extra
+  @{VICTORY_BCPACK_TABLES='<file>'}`): no BCPack warning, no dstorage failure, and the house and balcony shots
+  show the tattooed arm, the skin, the wood and the water decoded. The control run with the same build and no
+  tables (204437) has the noise again on the arms and legs in the balcony shot. The file stays outside the repository
+  (docs/asset-policy.md); how players get one is "BCPack tables from the player's own files" in TASKS.md.
+- **The tables file is 77,982 bytes** (`bcpack::TABLES_SIZE`: 2,304 model bytes + 704 rank bytes + 1,024 BC7
+  control bytes + 255 x 290 dictionary bytes). TASKS.md said 73,902; that was wrong. With the file set,
+  victory-formats' two tests that need it pass (`the_supplied_tables_parse`, `bc7_dictionary_indices_line_up`).
+- Lead, not measured: another decoder that reads the same file layout takes the u16 that `Tables::parse` skips in
+  each BC7 dictionary entry (after the two index widths) as pixel 0's index, so its indices sit one pixel
+  earlier than ours and its last one spills into set 1. Ours keeps every entry's anchor index in range
+  (`bc7_dictionary_indices_line_up`). Which reading the console's decoder uses is not known; the difference would
+  be BC7 blocks that reference a dictionary entry with their indices off by one pixel, not noise.
+- **The world often runs at about 1 fps, tables or not** (not caused by them; cause not measured). The
+  frame line's GPU time in the world, median after the first 10 samples: 204004 (tables) 1.3 fps / 782 ms,
+  204437 (no tables, same build da2eb23) 1.1 fps / 874 ms, 202438 (b704bb1, no tables) about 1 fps / 930 ms;
+  201909 (b704bb1) ran at 10 fps / 94 ms. No device loss in 204004 or 204437 (240 s each).
+- `scripts\build.ps1` stops at "missing glslc on PATH" in a shell opened before the Vulkan SDK was installed;
+  `$env:Path = "C:\VulkanSDK\<version>\Bin;$env:Path"` (or a new shell) fixes it.

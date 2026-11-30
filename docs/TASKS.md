@@ -649,22 +649,19 @@ prison cell and the boat start with no loud-fail errors. Performance is mileston
 `docs/learnings/windows-nvidia.md`.
 
 **Status (2026-11-30, branch `win/m1`, cc19971):** the title boots, plays its intro and renders the world (the
-house scene and its balcony) at 8-11 fps. Upstream is merged (007d2c0) and its open PRs #18-#27 are
+house scene and its balcony) at 8-11 fps; BCPack textures decode with a local tables file (no noise). Upstream is merged (007d2c0) and its open PRs #18-#27 are
 cherry-picked (#23 in part). Commits since a6910a5 are unsigned (the user's call while away); sign them again
 before any push. Run: `scripts\play.ps1` (store warm, autopress until the world; `-RunSecs N`); a screenshot
 without F9: create `<run>\shot.req`; a stuck run's stacks: `cdbX64 -p <pid> -c "~*kc 60; qd"` with
 `-y <bin>;greenfield\wine\target\release;target\diag` (WinDbg is installed).
 
 ### Next, in order
-1. **Noise textures: the BCPack tables (local test, nothing committed).**
-   - **Goal:** the textures that show noise (a tattooed arm in the balcony shot) decode.
-   - **Known:** every run says "BCPack requests fail: VICTORY_BCPACK_TABLES is not set". The tables file is
-     73,902 bytes (128x9 u16 model frequencies each summing to 65536, 704-byte rank tables, 512 u16 BC7 control
-     words, dictionaries; `crates/victory-formats/src/bcpack.rs` `TABLES_SIZE`, `docs/asset-policy.md`). It is not in the repo
-     and must not be: the user asked for a
-     local test first; a public justification comes later. Look in the user's GDK install and game folder.
-   - **Start:** `crates/victory-hle/src/modules/dstorage.rs` (where the tables are read); set the variable in
-     `vktory.local.ps1` or `play.ps1 -Extra @{VICTORY_BCPACK_TABLES='...'}`; compare a balcony screenshot.
+1. **Noise textures: the BCPack tables (local test, nothing committed).** *Done 2026-11-30 (run 204004):* with
+   a local tables file (77,982 bytes, not 73,902 as this item said; outside the repo) passed as
+   `play.ps1 -Extra @{VICTORY_BCPACK_TABLES='<file>'}`, BCPack requests decode and the noise is gone (house and
+   balcony shots); the control run without them (204437, same build) has it again. Open: the public justification and how players get the file ("BCPack tables from the
+   player's own files"); which BC7 dictionary index reading the console uses (a one-pixel lead,
+   `docs/learnings/windows-nvidia.md` "BCPack textures with the tables").
 2. **The read fault that still loses the device.**
    - **Goal:** no device loss in a 5-minute world run.
    - **Known:** runs 195652, 201147, 202438: `READ_INVALID` at GPU 0x66_4a7e_f000 / 0x67_31a6_0000 (vkback's
@@ -690,7 +687,9 @@ without F9: create `<run>\shot.req`; a stuck run's stacks: `cdbX64 -p <pid> -c "
    waves"). readmet3xt-lab/foxhound (GPL-3) has `with_pair_meetings` for the latter. A port is a big decision:
    grill it first (CLAUDE.md).
 6. **Performance (M2).** 8-11 fps in the world; then the standard measurement (AGENTS.md "Performance
-   measurements").
+   measurements"). First: three of the last four runs (202438, 204004, 204437) spent 780-930 ms of GPU per
+   frame in the world (about 1 fps) against 94 ms in 201909, with or without the BCPack tables
+   (`docs/learnings/windows-nvidia.md` "BCPack textures with the tables").
 
 ### Phase 0: feasibility probes (no game)
 - **Goal:** a go/no-go per risk before writing port code.
