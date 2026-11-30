@@ -964,7 +964,8 @@ impl Memory {
                 .flags(vk::BufferCreateFlags::SPARSE_BINDING | vk::BufferCreateFlags::SPARSE_RESIDENCY
                     | vk::BufferCreateFlags::DEVICE_ADDRESS_CAPTURE_REPLAY)
                 .usage(U::TRANSFER_SRC | U::TRANSFER_DST | U::SHADER_DEVICE_ADDRESS | U::STORAGE_BUFFER
-                    | U::UNIFORM_BUFFER | U::VERTEX_BUFFER | U::INDEX_BUFFER | U::INDIRECT_BUFFER)
+                    | U::UNIFORM_BUFFER | U::VERTEX_BUFFER | U::INDEX_BUFFER | U::INDIRECT_BUFFER
+                    | U::STORAGE_TEXEL_BUFFER | U::UNIFORM_TEXEL_BUFFER)
                 .push_next(&mut cap), None)?
         };
         let da = unsafe { self.device.get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(buffer)) };

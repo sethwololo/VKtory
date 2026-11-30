@@ -285,9 +285,6 @@ to translate or compile new shaders are exempt and reported separately.
     (`VkPipelineLayoutCreateInfo-descriptorType-03018`, `-03024`, `-03031`, `-pSetLayouts-03039`), and every stage
     counts 20,971,520 resources against `maxPerStageResources` 8,388,606 (`VkGraphicsPipelineCreateInfo-layout-01688`,
     `VkComputePipelineCreateInfo-layout-01687`, `VkRayTracingPipelineCreateInfoKHR-layout-03428`).
-  - Descriptors: texel-buffer descriptors with range 0 or address 0 without `nullDescriptor` handling
-    (`VkDescriptorAddressInfoEXT-range-08940`, `-nullDescriptor-08938`), and texel buffers at addresses no buffer
-    covers (`VkDescriptorGetInfoEXT-type-12222`, `-12223`).
   - A 128 GiB buffer; the device maximum is 4 GiB (`VkBufferCreateInfo-size-06409`).
   - Commands: a copy D32S8 to D32 (not size-compatible, `vkCmdCopyImage-srcImage-01548`).
   - Shared images: a DMA-BUF image bound to memory exported with another handle type
