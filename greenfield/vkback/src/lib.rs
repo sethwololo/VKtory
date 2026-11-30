@@ -3789,21 +3789,18 @@ impl Backend for VulkanBackend {
         self.census_copy_dst(dst);
         self.gpu_wrote(dst);
         self.twin_copy_use(dst, src);
+        if dst == src { /* CopyResource to itself writes nothing; Vulkan rejects the overlap (VUID-vkCmdCopyImage-pRegions-00124). */ self.note("CopyResource onto itself (skipped)", || format!("{dst:#x}")); return; }
         let Some(cb) = self.cb else { return };
         let cb = self.pre_op(cb, "op: copy");
         if let (Some(&(db, dsz)), Some(&(sb, ssz))) = (self.buffers.get(&dst), self.buffers.get(&src)) {
             self.copy_memory_range(cb, db, sb, dsz.min(ssz));
             return;
         }
-        let (Some(d), Some(s)) = (self.images.get(&dst), self.images.get(&src)) else {
-            self.fail("CopyResource of unknown resources", || format!("{dst:#x} <- {src:#x}"));
-            return;
-        };
         let ext = |i: &Img| match i.desc.dimension {
             4 => vk::Extent3D { width: i.desc.width as u32, height: i.desc.height, depth: u32::from(i.desc.depth_or_array) },
             _ => vk::Extent3D { width: i.desc.width as u32, height: i.desc.height.max(1), depth: 1 },
         };
-        let (Some(&d), Some(&s)) = (self.images.get(&dst), self.images.get(&src)) else { return };
+        let (Some(&d), Some(&s)) = (self.images.get(&dst), self.images.get(&src)) else { self.fail("CopyResource of unknown resources", || format!("{dst:#x} <- {src:#x}")); return; };
         if d.depth != s.depth {
             // Depth with colour: each mip and layer of the depth plane through a buffer (copysub.rs).
             for n in 0..d.mips.min(s.mips) * d.layers.min(s.layers) {
@@ -3936,6 +3933,7 @@ impl Backend for VulkanBackend {
     fn resolve(&mut self, dst: Id, dst_sub: u32, src: Id, src_sub: u32, format: u32) {
         self.gpu_wrote(dst);
         self.twin_copy_use(dst, src);
+        if dst == src { /* CopyResource to itself writes nothing; Vulkan rejects the overlap (VUID-vkCmdCopyImage-pRegions-00124). */ self.note("CopyResource onto itself (skipped)", || format!("{dst:#x}")); return; }
         let Some(cb) = self.cb else { return };
         let cb = self.pre_op(cb, "op: copy");
         let (Some(&d), Some(&s)) = (self.images.get(&dst), self.images.get(&src)) else {
