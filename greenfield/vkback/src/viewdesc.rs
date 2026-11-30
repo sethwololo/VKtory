@@ -406,14 +406,14 @@ impl crate::VulkanBackend {
     /// A render target without an image at draw time: a typed null view takes its slot as a null
     /// attachment (its writes dropped, as D3D12's null RTV), an undescribed one is left out
     /// (`null_target_keeps_slot`). Whether the target was handled; vkback dropped the whole draw.
-    pub(crate) fn null_target(&mut self, t: &frame::backend::TargetRef, colors: &mut Vec<ash::vk::RenderingAttachmentInfo<'static>>) -> bool {
+    pub(crate) fn null_target(&mut self, t: &frame::backend::TargetRef) -> Option<ash::vk::RenderingAttachmentInfo<'static>> {
         if null_target_keeps_slot(t.desc) {
             self.note("null render target view keeps its slot (null attachment)", || format!("handle {:#x} resource {:#x}", t.handle, t.resource));
-            colors.push(ash::vk::RenderingAttachmentInfo::default());
+            Some(ash::vk::RenderingAttachmentInfo::default())
         } else {
             self.fail("render target without image or description left out", || format!("handle {:#x} resource {:#x}", t.handle, t.resource));
+            None
         }
-        true
     }
 }
 

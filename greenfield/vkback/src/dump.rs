@@ -119,10 +119,10 @@ impl VulkanBackend {
     pub(crate) fn watch_roots(&self, dir: &str, after: bool) {
         static OPS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let addresses = |me: &Self| {
-            let mut roots: Vec<_> = me.rec.root_views.iter().map(|(k, a)| (format!("s{}", k.1), *a)).collect();
+            let mut roots: Vec<_> = me.rec.all_root_views().into_iter().map(|(k, a)| (format!("s{}", k.1), a)).collect();
             // Addresses the op gets as root constants (a builder stage's structure, scratch and
             // instance-description addresses): two words that read as a title address above 4 GiB.
-            for (k, w) in &me.rec.root_consts {
+            for (k, w) in me.rec.all_root_consts() {
                 for (i, p) in w.windows(2).enumerate() {
                     if (1..0x20).contains(&p[1]) && p[0] != 0 {
                         roots.push((format!("c{}w{i}", k.1), u64::from(p[0]) | u64::from(p[1]) << 32));
@@ -142,7 +142,7 @@ impl VulkanBackend {
             v.split(',').filter_map(|r| { let (a, l) = r.split_once(':').unwrap_or((r, "1000")); Some((hex(a)?, hex(l)?)) }).collect()
         });
         if !only.is_empty() {
-            if !self.rec.root_views.values().any(|&a| only.iter().any(|&(o, l)| a >= o && a < o + l)) {
+            if !self.rec.all_root_views().into_iter().any(|(_, a)| only.iter().any(|&(o, l)| a >= o && a < o + l)) {
                 return;
             }
         } else if after {
@@ -157,7 +157,7 @@ impl VulkanBackend {
         let _ = std::fs::create_dir_all(dir);
         let desc = self.pipeline_desc(self.rec.cur_pipeline);
         let hash: String = desc.split(':').nth(1).unwrap_or("?").chars().take(8).collect();
-        eprintln!("[roots] op {n} {tag}{hash} views {:x?} constants {:x?}", self.rec.root_views, self.rec.root_consts);
+        eprintln!("[roots] op {n} {tag}{hash} views {:x?} constants {:x?}", self.rec.all_root_views(), self.rec.all_root_consts());
         roots.dedup_by_key(|r| r.1);
         for (slot, a) in roots {
             if a == 0 {

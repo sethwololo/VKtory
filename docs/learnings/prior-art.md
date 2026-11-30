@@ -9,7 +9,7 @@
 - What carries over, ranked: "What carries over to vkback, ranked" below. Kernel limits
   (uffd and PAGEMAP_SCAN can't see umem's PFN-mapped views; imports don't escape the GTT cap):
   "Kernel facts".
-- Not re-checked since: which of the ranked ideas docs/ROADMAP.md has taken up.
+- Not re-checked since: which of the ranked ideas docs/TASKS.md has taken up.
 
 Local clones: `<scratch>/research/{shadPS4,AnyPS5,AnyBox,xcl}`.
 Full research notes, with file:line pointers:
@@ -146,7 +146,7 @@ Read from source, not run, unless a number is given.
   vk_pipeline_serialization.cpp:304-...). AnyPS5 does more: pipeline journal replayed on
   hardware_concurrency/2 threads while the title loads, GPL fast-link with a background LTO
   relink, fragment libraries prebuilt at shader registration (docs/dev/ARCHITECTURE.md:144, 154,
-  159). Our docs/ROADMAP.md "Fossilize-style warm-up" is the same idea as both journals. *Solid (from
+  159). Our docs/TASKS.md "Fossilize-style warm-up" is the same idea as both journals. *Solid (from
   source).*
 
 ### AnyPS5: write and read tracking

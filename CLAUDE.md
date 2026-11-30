@@ -126,11 +126,11 @@ read (owner, reason, removal condition), and must be listed in `greenfield/tools
 
 ## Where to look
 
-- **This fork's current goal: native Windows + NVIDIA.** Plan in `docs/ROADMAP.md` ("Windows + NVIDIA (fork)"),
+- **This fork's current goal: native Windows + NVIDIA.** Plan in `docs/TASKS.md` ("Windows + NVIDIA (fork)"),
   findings in `docs/learnings/windows-nvidia.md`. Windows execution has priority; keeping the Linux + AMD path
   unchanged is preferred but not a gate. When citing console-platform documentation, cite only the public GDK
   docs (https://learn.microsoft.com/en-us/gaming/gdk/).
-- `docs/ROADMAP.md`: open work with "Goal / Known / Start" per item; read before starting anything sizeable.
+- `docs/TASKS.md`: open work with "Goal / Known / Start" per item; read before starting anything sizeable.
 - `docs/learnings/` (index in its README): findings per topic, each with a "Current state" summary; mark
   contradicted entries `*Superseded YYYY-MM-DD:*`.
 - `docs/tools.md`: catalog of debugging/measurement tools (read before writing a new one; rule 21).

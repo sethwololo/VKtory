@@ -2,7 +2,15 @@
 
 *Merged 2026-11-29 (merge-1129): `VKB_PRESENT_BLIT` removed (its removal condition, the maintainer's look, met by the test-1129b play test); the blit stays only where the area filter does not apply.*
 
-## Current state (2026-11-27)
+## Current state (2026-11-30, present-pacing)
+
+- **Pacing:** FIFO swapchain (vsync, no tearing), surface minimum but at least 3 images plus one (4 on Xwayland), the
+  title never waits for the display (acquire timeout 0, present on the submission thread). The title window is
+  **borderless full screen** on the primary monitor (victory-hle lifecycle.rs `full_screen`), so KWin turns VRR on and
+  each frame is shown when it is ready (48-165 Hz on the LG; below that amdgpu repeats frames). No windowed mode any
+  more. Details and numbers: "Pacing: vsync, full screen, VRR" below.
+
+## Earlier state (2026-11-27)
 
 - Done and in greenfield/main (c51a0cb4): vkback presents into the title's own Wine window
   through a child X window on its own xcb connection; input stays Wine's. One window, picture
@@ -117,3 +125,45 @@ waits for its fence and writes the PPM on the renderer thread), not the window.
 - Overlay (compile line) frames did not occur in any present-scale run (stalls stay under the 200 ms threshold even with a
   cold RADV cache), so the overlay's compose over the filtered held copy was not seen on screen; the held copy itself is
   filled every frame (keep is on by default) and ran clean under VK_LAYER_KHRONOS_validation.
+
+## Pacing: vsync, full screen, VRR (present-pacing, 2026-11-29/30)
+
+Question (maintainer 2026-11-29): play looked smoother in the OBS preview on a 60 Hz screen than in the game window on the
+165 Hz screen. Maintainer decision: vsync for console parity, never the double-buffered snap (30 -> 20/15); then, after the
+measurements below, full screen + VRR as the normal way the game runs.
+
+- **What the surface offers** *(solid, vulkaninfo on Xwayland, Mesa 26.3.1 RADV, KWin 6.8.3, xorg-xwayland 24.1.15)*:
+  IMMEDIATE, MAILBOX, FIFO, FIFO_RELAXED; minImageCount 3 (MAILBOX 4); VK_KHR_present_id/present_wait,
+  VK_EXT_present_timing, VK_EXT_swapchain_maintenance1 offered by the device.
+- **The title asks for 33.333 ms** (SetFrameIntervalX; frame.rs paces with its own clock, not the display) *(solid,
+  log "frame interval")*. trustno1 bacb40209: the title picks the interval from its 30 fps setting and the display's
+  60/120 Hz. On 164.96 Hz that is 5.5 refreshes a frame: even perfect frames show 5,6,5,6 refreshes apart
+  (30.3/36.4 ms); on 60 Hz it is exactly 2. *Likely* most of "smoother on the OBS screen" (not measured on screen).
+- **Reference:** victory-gpu host.rs present: `Present(0, 0)` on FLIP_DISCARD without the tearing flag (mailbox in
+  vkd3d-proton), so the D3D12 path did not vsync either; not followed (the console flips at vblank). PresentX's
+  present parameters are not read (queue.rs `present`).
+- **Windowed, vsync changes nothing** *(solid, one boat MEASURE pair, old1 IMMEDIATE vs fifo1 FIFO 4 images)*: KWin
+  composites windows at its refresh, so neither mode tears and the display intervals were the same: fps 24.3 vs 23.7,
+  on-screen interval mean 43.1/43.8 ms, sd 22.7/26.0, frame-to-frame change p50 8.8/8.6 ms, vkQueuePresent to on
+  screen p50 12.5/13.4 ms. The vkQueuePresent call (submission thread) p50 0.33 ms, 12 calls over 5 ms in both runs
+  (FIFO does not make it wait: Mesa's X11 WSI hands FIFO presents to its own thread).
+- **The maintainer plays maximised, not full screen** (play runs: 2520x1412), and DP-3's KWin policy is "Vrr: Automatic",
+  which engages for full-screen windows only. Before 2026-11-29 the window was fitted and maximised (lifecycle.rs
+  `fit`/`maximize`, removed).
+- **Full screen engages VRR** *(solid, fs1)*: the title window is made `WS_POPUP` at the primary monitor's size;
+  winex11 announces it as `_NET_WM_STATE_FULLSCREEN` (window.c `update_net_wm_states`: covers the monitor, no
+  caption). Swapchain 2560x1440 FIFO, 4 images. The 165 Hz screen's CRTC property VRR_ENABLED read 1 for the whole
+  world part of the run (0 for the first 38 s, the loading screens, and after the run ended; world from 40 s). fps 23.96 (old1 24.3,
+  fifo1 23.7: inside the spread), no device loss, presents 4506 shown 4350 (old1 4614/4422: the same skip rate).
+- **But not in every run** *(observed, gate1 2026-11-30, same build)*: VRR_ENABLED was 1 during the loading screens
+  (2-22 s) and 0 for the whole world part. *Guess, not proven:* KWin's "Automatic" follows the ACTIVE window, and
+  focus was elsewhere during that agent run (the maintainer at the PC). vrrwatch.sh now logs `_NET_ACTIVE_WINDOW` next to
+  VRR_ENABLED to settle it; the maintainer's own play (game focused) is the case that matters.
+- **Below the VRR range:** the LG ULTRAGEAR's EDID range is 48-165 Hz; 165/48 > 2, so amdgpu DC's below-the-range
+  program (frame doubling, LFC) shows a 24 fps frame twice at 48 Hz rather than dropping out of VRR *(from the
+  driver's design, not measured on screen: its state is only in root-only debugfs)*.
+- **Limit of the on-screen trace:** the `onscreen` times (vkWaitForPresentKHR returned) are not locked to refreshes
+  even windowed at a fixed 165 Hz (interval / 6.06 ms is spread over all fractions), so Xwayland's present-complete
+  events arrive with ms of jitter. They give the latency to the display and the interval spread, but cannot prove
+  VRR cadence; VRR_ENABLED does that. VK_EXT_present_timing (offered) would give real display times if needed.
+- **The maintainer's eye decides** (smoothness is subjective, maintainer 2026-11-29): the play build goes to the maintainer.

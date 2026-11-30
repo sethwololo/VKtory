@@ -121,7 +121,7 @@ maintainer from reports; the owning or next agent fills in the exact commands.
 - **Answers:** whether a build still matches main's reference shots (prison cell, boat deck).
 - **Run:** `<scratch>/picture-gate/gate.py check <run>` with `GATE_REFS=<scratch>/cleanup/refs-before`;
   per-agent wrappers `<scratch>/vram3/gates.sh <bindir>`, `<scratch>/shorejar/gates.sh`. *(to complete)*
-- **Limits:** a PASS means "same as main", not "same as the console" (docs/ROADMAP.md).
+- **Limits:** a PASS means "same as main", not "same as the console" (docs/TASKS.md).
 
 ### Clamp report (rule 32)
 - **Answers:** every indirect argument record vkback's clamp changed (raw words, pipeline, frame); first 16 per
@@ -326,6 +326,24 @@ maintainer from reports; the owning or next agent fills in the exact commands.
   `docs/learnings/windows-nvidia.md`.
 - **Cost and limits:** seconds; 64 MiB allocations at fixed addresses 0x20_0000_0000 and up. It does not probe
   an access to a hole in title memory, which would be a device loss.
+## Vulkan API misuse
+
+### Vulkan validation run (AGENTS.md rule 35)
+- **Answers:** which Vulkan calls break the spec (the driver may accept them today), and whether a change adds a new
+  error. Every change to vkback, umem's Vulkan side or the translator makes one before it is merged.
+- **Run:** `<scratch>/vvl/build.sh <worktree> <bin dir>` (PE, unix library, translate tools, through the build
+  lock), then `BIN=<bin dir> <scratch>/vvl/run.sh <name>`: house scene, 60 world s, through the GPU lock. The log
+  is `<scratch>/merge1129/runs/<name>/vvl.txt`. Distinct errors:
+  `grep -aoE "Validation Error: \[ [^]]+ \]" vvl.txt | awk '{print $4}' | sort -u`, compared against TASKS.md
+  "Vulkan validation errors". Without these scripts, set in the game's environment:
+  `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation VK_KHRONOS_VALIDATION_LOG_FILENAME=<file>
+  VK_KHRONOS_VALIDATION_REPORT_FLAGS=error VK_KHRONOS_VALIDATION_DUPLICATE_MESSAGE_LIMIT=3`.
+- **Where:** the Khronos layer (`vulkan-validation-layers`, 1.4.363 here); the scripts in `<scratch>/vvl/`.
+- **Cost:** one game run; the layer is active from the first Vulkan call, so the intro is slow (mostly shader
+  checks), ~7-8 fps in the world; ~15 min in all.
+- **Limits:** each error is logged at most 3 times, so counts mean nothing, only the distinct list; thread-safety
+  errors depend on timing and may appear in one run and not the next. GPU-assisted checks (descriptor indices
+  inside shaders) are off: `<scratch>/cmdpool2/vvl.sh` has them, for debugging only.
 
 ## Performance
 
@@ -446,3 +464,19 @@ maintainer from reports; the owning or next agent fills in the exact commands.
 - **Limits:** (a) wrong results, never in a run (translate-dir refuses it with --fingerprint); static counts only.
   (b-d) NEVER above 1 TiB per sparse buffer (16-128 TiB took tens of seconds or failed and coincided with display
   corruption). (e) bind logs have no memory offsets, so the ceiling is title-address-only.
+
+### Frames on the display and the VRR state (present-pacing)
+- **Answers:** when each presented frame reached the display (latency from vkQueuePresent, interval spread), whether
+  vkQueuePresent itself waits, and whether KWin drives the 165 Hz screen with VRR during a run.
+- **Run:** any run with `VKB_LAT` (run2.sh sets it): vkback writes `onscreen <present id> <us since vkQueuePresent>`
+  (thread `vkback-shown`, present.rs `shown`) and `qpcall <id> <us>`; `frames.py <run>` prints "on the display
+  (onscreen)", "intervals in refreshes" (REFRESH_HZ, default 164.96) and "vkQueuePresent call". VRR:
+  `<scratch>/present-pacing/vrrwatch.sh <run-dir> [secs]` (start it before the run; it waits for the game) logs the
+  2560x1440 CRTC's VRR_ENABLED via `modetest -M amdgpu -p` (read-only, no root, ~10 ms a call) and the X active
+  window (`xprop -root _NET_ACTIVE_WINDOW`, 0x0 = a Wayland window has focus) into `<run>/vrr.txt`.
+- **Where:** vkback present.rs (`shown`, `Queued::run`), umem lib.rs enables VK_KHR_present_id/present_wait
+  (`has_present_wait`), greenfield/tools/frec/frames.py.
+- **Cost:** one waiting thread and a trace line per present; none without VKB_LAT.
+- **Limits:** on Xwayland the present-complete times carry ms of jitter (not refresh-locked even at fixed 165 Hz), so
+  they cannot show VRR cadence; vrrwatch.sh does. Runs from before 2026-11-30 (bin1) named the event `shown`, which
+  clashes with live.rs's `shown`: <scratch>/present-pacing/fixshown.py renames them.

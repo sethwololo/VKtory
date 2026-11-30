@@ -1,7 +1,7 @@
 # Windows + NVIDIA
 
 Running VKtory natively on Windows with an NVIDIA GPU (no Wine). Plan and open items: the "Windows + NVIDIA
-(fork)" section of [../ROADMAP.md](../ROADMAP.md).
+(fork)" section of [../TASKS.md](../TASKS.md).
 
 Machine: NVIDIA GeForce RTX 4090 (24 GB), Windows 11 Pro 10.0.26300, NVIDIA driver 621.40 (Vulkan 1.4.357).
 Every number below comes from this machine. Probes: `greenfield/tools/winmem-probe` (docs/tools.md).

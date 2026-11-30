@@ -1044,7 +1044,7 @@ Measured state (one run each unless noted, world, 35-45 s):
   `tex: detile runs`, 150-800 ms), single first-use pipelines that keep the 500 ms budget in
   several frames in a row (`build: pipeline` = 500 ms/1), creation bursts (`live: ev create`
   ~150 ms, cheaper after c64f78d2, not re-measured after the merge). The pipeline part is
-  docs/ROADMAP.md's "Synchronous pipeline builds" item now.
+  docs/TASKS.md's "Synchronous pipeline builds" item now.
 - Review findings on 9780f6c3:
   - #6 (heap_buffers / each_view reads not compared): wrong for heap_buffers: it returns None in
     standalone before any mirror (draw.rs `heap_buffers`), so the old path never sent those

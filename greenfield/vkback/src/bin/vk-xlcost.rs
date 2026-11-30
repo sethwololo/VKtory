@@ -108,8 +108,9 @@ fn one(d: &Dev, sets: [vk::DescriptorSetLayout; 2], a: &Args, hash: &str, tmp: &
     let _ = std::fs::remove_file(&spv);
     let words = shader::spirv_words(&bytes)?;
     // Set 2 holds the shader's static samplers, as a run's `pipeline_layout` makes it.
-    let mut descs: [Option<shader::SamplerDesc>; 9] = [None; 9];
-    for (i, q) in shader::samplers(&meta).into_iter().enumerate().take(9) {
+    let n = vkback::layout::sampler_slots([meta["static_samplers"].as_u64().unwrap_or(0) as u32]);
+    let mut descs: Vec<Option<shader::SamplerDesc>> = vec![None; n];
+    for (i, q) in shader::samplers(&meta).into_iter().enumerate().take(n) {
         descs[i] = Some(q);
     }
     let (layout, set2, samplers) = vkback::layout::with_samplers(d, sets, &descs)?;

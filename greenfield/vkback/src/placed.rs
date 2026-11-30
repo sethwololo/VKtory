@@ -129,6 +129,7 @@ impl VulkanBackend {
             }
         }
         if let Some(m) = image {
+            self.slot_flags.set(index, crate::slotcache::FLAG_IMAGE);
             *self.shown.1.entry(m.as_raw()).or_insert(0) += 1;
         }
     }

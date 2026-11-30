@@ -45,8 +45,10 @@ world = None
 for l in open(os.path.join(D, 'autorun.txt')):
     m = re.search(r'in the world at (\d+):(\d+):(\d+)', l)
     if m:
-        d = time.localtime(os.stat(os.path.join(D, 'autorun.txt')).st_mtime)
-        world = (time.mktime((d.tm_year, d.tm_mon, d.tm_mday, int(m[1]), int(m[2]), int(m[3]), 0, 0, -1)) - off_w) * 1e9
+        mt = os.stat(os.path.join(D, 'autorun.txt')).st_mtime; d = time.localtime(mt)
+        w_ = time.mktime((d.tm_year, d.tm_mon, d.tm_mday, int(m[1]), int(m[2]), int(m[3]), 0, 0, -1))
+        if w_ > mt + 60: w_ -= 86400   # the run crossed midnight: the world came on the day before the file's last write
+        world = (w_ - off_w) * 1e9
         break
 
 # --- lat trace -----------------------------------------------------------------------------------------------
@@ -356,6 +358,26 @@ print(f'frames with fresh shader work (exempt, not counted above): {len(ovlf)}, 
       f'pipelines made {sm("pipe")}' + (f'; world {ovlf[0]["w"]:.1f}..{ovlf[-1]["w"]:.1f} s' if ovlf else ''))
 qs = sorted((b - a_) / 1e6 for a_, b in zip(qpres, qpres[1:]) if A <= (b - world) / 1e9 < B)
 if qs: print(f'display side (qpresent): {len(qs)} shown, p50 {qs[len(qs)//2]:.1f} p90 {qs[int(.9*len(qs))]:.1f} p99 {qs[int(.99*len(qs))]:.1f} max {qs[-1]:.1f} ms')
+# On the display (vkback present.rs `onscreen`: vkWaitForPresentKHR returned; needs VK_KHR_present_wait and VKB_LAT): the
+# interval between frames reaching the screen, its spread (the evenness the eye sees), and the time from vkQueuePresent to
+# the display. Steps = intervals in refresh periods of the display (REFRESH_HZ, default 164.96, the user's game screen).
+sh = [(e[0], e[3]) for e in ev if e[1] == 'onscreen' and A <= (e[0] - world) / 1e9 < B]
+if len(sh) > 2:
+    di = [(b[0] - a_[0]) / 1e6 for a_, b in zip(sh, sh[1:])]
+    ds = sorted(di); m_ = sum(di) / len(di)
+    sd = (sum((x - m_) ** 2 for x in di) / len(di)) ** .5
+    jit = sorted(abs(b - a_) for a_, b in zip(di, di[1:]))
+    per = 1000 / float(os.environ.get('REFRESH_HZ', '164.96'))
+    stp = collections.Counter(round(x / per) for x in di)
+    la = sorted(e[1] / 1000 for e in sh)
+    errs = sum(1 for e in ev if e[1] == 'shownerr')
+    print(f'on the display (onscreen): {len(sh)} frames, interval mean {m_:.1f} sd {sd:.1f} p10 {ds[len(ds)//10]:.1f} p50 {ds[len(ds)//2]:.1f} '
+          f'p90 {ds[int(.9*len(ds))]:.1f} p99 {ds[int(.99*len(ds))]:.1f} max {ds[-1]:.1f} ms; change frame to frame p50 {jit[len(jit)//2]:.1f} '
+          f'p90 {jit[int(.9*len(jit))]:.1f} ms; queue-present to shown p50 {la[len(la)//2]:.1f} p90 {la[int(.9*len(la))]:.1f} max {la[-1]:.1f} ms; '
+          f'wait errors {errs}')
+    print('  intervals in refreshes of ' + f'{per:.2f} ms: ' + ', '.join(f'{k}: {v}' for k, v in sorted(stp.items())[:16]))
+qc = sorted(e[3] / 1000 for e in ev if e[1] == 'qpcall')
+if qc: print(f'vkQueuePresent call (submission thread): p50 {qc[len(qc)//2]:.2f} p99 {qc[int(.99*len(qc))]:.2f} max {qc[-1]:.2f} ms')
 cl = collections.defaultdict(lambda: [0, 0.0])
 for x in over: cl[x['cls']][0] += 1; cl[x['cls']][1] += x['f'] - MIN
 print(f'classes of the frames over {MIN:g} ms (frames, ms above the line): ' + ', '.join(f'{k} {v[0]} ({v[1]:.0f})' for k, v in sorted(cl.items(), key=lambda z: -z[1][1])))

@@ -18,7 +18,7 @@
   `translate_dir.with_file_name("rect-gs")`. A translate-dir copied elsewhere alone brings back the
   half-cell triangle grid (faces/f1: 257 "rectangle geometry stage not made ... rect-gs: No such
   file"). Copy both.
-- Open (docs/ROADMAP.md): derive the translator cache key and the loop limit from one source instead
+- Open (docs/TASKS.md): derive the translator cache key and the loop limit from one source instead
   of a hand-kept version number and an env var in every script.
 
 The route: console shader container, then victory-shader (GFX10 to DXIL, the same

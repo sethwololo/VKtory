@@ -380,6 +380,8 @@ pub struct Memory {
     queue_family: u32,
     has_budget: bool,
     capture_replay: bool,
+    /// VK_KHR_present_id and VK_KHR_present_wait enabled with their features (full_features, offered).
+    present_wait: bool,
     sparse_queue: vk::Queue,
     /// Binds ordered against the reader's GPU work (`binds`).
     order: binds::Order,
@@ -522,7 +524,7 @@ impl Memory {
             }
             let feats = vk::PhysicalDeviceFeatures::default()
                 .sparse_binding(sparse_ok).sparse_residency_buffer(sparse_ok);
-            let device = if cfg.full_features {
+            let (device, present_wait) = if cfg.full_features {
                 let mut g11 = vk::PhysicalDeviceVulkan11Features::default();
                 let mut g12 = vk::PhysicalDeviceVulkan12Features::default();
                 let mut g13 = vk::PhysicalDeviceVulkan13Features::default();
@@ -545,6 +547,16 @@ impl Memory {
                 if has(ash::khr::shader_quad_control::NAME) { exts.push(ash::khr::shader_quad_control::NAME.as_ptr()); g2 = g2.push_next(&mut quad); }
                 if has(ash::khr::shader_maximal_reconvergence::NAME) { exts.push(ash::khr::shader_maximal_reconvergence::NAME.as_ptr()); g2 = g2.push_next(&mut maxrec); }
                 if has(ash::khr::swapchain::NAME) && surface { exts.push(ash::khr::swapchain::NAME.as_ptr()); }
+                // Present ids and waits (vkback present.rs): when a frame reached the display, for the
+                // display-interval trace (VKB_LAT). Both or neither: a wait needs the id.
+                let mut pid = vk::PhysicalDevicePresentIdFeaturesKHR::default();
+                let mut pwait = vk::PhysicalDevicePresentWaitFeaturesKHR::default();
+                let want_pw = surface && has(ash::khr::swapchain::NAME) && has(ash::khr::present_id::NAME) && has(ash::khr::present_wait::NAME);
+                if want_pw {
+                    exts.push(ash::khr::present_id::NAME.as_ptr());
+                    exts.push(ash::khr::present_wait::NAME.as_ptr());
+                    g2 = g2.push_next(&mut pid).push_next(&mut pwait);
+                }
                 if has(ash::ext::descriptor_buffer::NAME) { exts.push(ash::ext::descriptor_buffer::NAME.as_ptr()); g2 = g2.push_next(&mut descbuf); }
                 if has(ash::ext::robustness2::NAME) { exts.push(ash::ext::robustness2::NAME.as_ptr()); g2 = g2.push_next(&mut rob2); }
                 // Sized index buffer binds (vkCmdBindIndexBuffer2KHR), as vkd3d-proton requires it (device.c:2653):
@@ -585,12 +597,13 @@ impl Memory {
                 let mut dci = vk::DeviceCreateInfo::default().queue_create_infos(&qci).enabled_extension_names(&exts).push_next(&mut g2);
                 if va_report { dci = dci.push_next(&mut vaf); }
                 if report { dci = dci.push_next(&mut report_ci); }
-                instance.create_device(pdev, &dci, None)?
+                let device = instance.create_device(pdev, &dci, None)?;
+                (device, want_pw && pid.present_id == vk::TRUE && pwait.present_wait == vk::TRUE)
             } else {
                 let mut dci = vk::DeviceCreateInfo::default()
                     .enabled_features(&feats).queue_create_infos(&qci).enabled_extension_names(&exts).push_next(&mut f12);
                 if va_report { dci = dci.push_next(&mut vaf); }
-                instance.create_device(pdev, &dci, None)?
+                (instance.create_device(pdev, &dci, None)?, false)
             };
             let exporter = os::Exporter::new(&instance, &device);
 
@@ -619,7 +632,7 @@ impl Memory {
             instance.get_physical_device_properties2(pdev, &mut p2);
             let max_bo = cfg.max_bo.min(p11.max_memory_allocation_size) / PAGE * PAGE;
             let m = Memory {
-                cfg, _entry: entry, instance, pdev, device, exporter, queue_family: qf, has_budget, capture_replay, sparse_queue, order, device_bias: 0.into(),
+                cfg, _entry: entry, instance, pdev, device, exporter, queue_family: qf, has_budget, capture_replay, present_wait, sparse_queue, order, device_bias: 0.into(),
                 types, heaps, max_bo, lookup: Lookup::new(), state: Mutex::new(State::new()), idle: Condvar::new(),
                 held: Default::default(), used: Default::default(),
             };
@@ -639,6 +652,8 @@ impl Memory {
         self.device_bias.load(std::sync::atomic::Ordering::Relaxed)
     }
     pub fn has_capture_replay(&self) -> bool { self.capture_replay }
+    /// VK_KHR_present_id and VK_KHR_present_wait are enabled (vkback's display-interval trace).
+    pub fn has_present_wait(&self) -> bool { self.present_wait }
     /// VK_EXT_conservative_rasterization enabled (full_features and offered: no feature struct).
     pub fn has_conservative(&self) -> bool {
         self.cfg.full_features && unsafe { self.instance.enumerate_device_extension_properties(self.pdev) }

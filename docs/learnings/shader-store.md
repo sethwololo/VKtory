@@ -12,8 +12,8 @@ run folder, and warm.rs's list is the store's own record of pipelines. The rest 
 - **No draw or dispatch is dropped for a missing pipeline** (pipewait.rs). A draw waits until its
   translation, rectangle stage and driver compile are done; the window keeps presenting the last complete
   frame with the line at ~60 Hz meanwhile. Only a wait with nothing finished for 60 s is given up (counted in
-  `draws dropped being made`, noted, its frame not shown). VKB_PIPE_BUDGET_MS is gone; VKB_SHADER_OVERLAY=0
-  only hides the line.
+  `draws dropped being made`, noted, its frame not shown). VKB_PIPE_BUDGET_MS is gone; the line is always
+  shown (VKB_SHADER_OVERLAY removed 2026-11-30, maintainer).
 - **The line**: "Compiling shaders N/M", glyph scale ~height/720, soft shadow, thin bar, bottom-left with a
   margin of height/40, blended (premultiplied) over the held frame by one quad (present/blend.rs; pixels read
   by buffer device address, no descriptors). Crop: <scratch>/cold/a1/crop-hold.png.

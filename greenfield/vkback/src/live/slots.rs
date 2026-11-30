@@ -8,6 +8,9 @@ impl Live {
     /// The slots the backend did not write as their words say leave the cache (`uncache`); those
     /// nulled by a supersede leave it too and their words are remembered (`stale_words`).
     fn forget_slots(&mut self) {
+        if self.be.superseded.is_empty() && self.be.uncache.is_empty() {
+            return;
+        }
         // (Those first: their words are read from the cache.)
         for a in self.be.superseded.drain(..) {
             let words = self.slot_cache.get(a);
@@ -64,6 +67,7 @@ impl Live {
 
     fn slot_reads_inner(&mut self, slots: &[SlotRead], seq: u64) {
         self.ev_counts[4] += slots.len() as u64;
+        let mut written = 0u64;
         for r in slots {
             // A read the PE side left out (`VICTORY_VKBACK_DEDUPE=check`, address bit 63): not
             // processed (as with the dedupe on), only checked: it must neither change the slot
@@ -100,34 +104,33 @@ impl Live {
                     self.be.note("slot of a superseded placed texture read by a list with its old words (written again)", || format!("{:#x}", r.addr));
                 }
             }
-            let resolved = self.resolve(r.words);
-            let sv = SlotView { addr: r.addr, words: r.words, resolved: resolved.clone() };
+            let sv = SlotView { addr: r.addr, words: r.words, resolved: self.resolve(r.words) };
             if let Some(t) = self.trace.as_mut() {
                 use std::io::Write;
-                let mut line = format!("    slot {:#x} {:x?} -> {:?}", r.addr, r.words, resolved);
+                let mut line = format!("    slot {:#x} {:x?} -> {:?}", r.addr, r.words, sv.resolved);
                 line.truncate(400);
                 let _ = writeln!(t, "{line}");
             }
             self.be.slot_read(&sv);
-            if self.slot_cache.holds(r.addr, r.words) {
+            if self.trace.is_some() && self.slot_cache.holds(r.addr, r.words) {
                 continue;
             }
             // Only resolved slots are cached: a slot that did not resolve is tried again.
-            if matches!(resolved, Resolved::View(_)) {
+            if let Resolved::View(v) = &sv.resolved {
                 self.slot_cache.insert(r.addr, r.words);
-            } else {
-                (self.ev_counts[7], self.ev_counts[8]) = (self.ev_counts[7] + 1, self.ev_counts[8] + u64::from(self.be.index_slots));
-                self.slot_cache.remove(r.addr);
-            }
-            if let Resolved::View(v) = &resolved {
                 for res in v.resources() {
                     if res != 0 {
                         self.obj(res, seq);
                     }
                 }
+            } else {
+                (self.ev_counts[7], self.ev_counts[8]) = (self.ev_counts[7] + 1, self.ev_counts[8] + u64::from(self.be.index_slots));
+                self.slot_cache.remove(r.addr);
             }
-            self.be.write_view(&sv);
+            self.be.write_slot_uncounted(&sv);
+            written += 1;
             self.forget_slots();
         }
+        self.be.pf_count_n("be: write_view (descriptor writes; count only)", written);
     }
 }

@@ -91,7 +91,7 @@ impl VulkanBackend {
         match uav.filter(|id| self.images.get(id).is_some_and(|i| wanted(&i.desc) && copied(self, i))) {
             Some(id) => {
                 self.texback.slots.insert(index, id);
-                self.read_hooks.insert(index);
+                self.slot_flags.set(index, slotcache::FLAG_HOOK);
             }
             None => {
                 if !self.texback.slots.is_empty() {

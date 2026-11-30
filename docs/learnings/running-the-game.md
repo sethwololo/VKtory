@@ -9,7 +9,7 @@
   in RAM yet), RGP headless under Xvfb (wrapper untested), Vulkan validation layers,
   `VICTORY_STACKS`, perf from a user-space package, hardware watchpoints (DR0-3).
 - Open: one shared, parameterised run script in the repo instead of each agent's copy in
-  the scratch dir (docs/ROADMAP.md).
+  the scratch dir (docs/TASKS.md).
 
 ## Rules that came from incidents
 

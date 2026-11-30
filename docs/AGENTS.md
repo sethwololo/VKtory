@@ -29,7 +29,8 @@ the platform layer, not emulation.
 3. **Single source of truth.** One fact (a constant, a table, a format, a limit) lives in one place.
    Everything else derives from it or is generated, and a build check fails on a mismatch. *Why:*
    copies drift and disagree silently (a duplicated tiling module lacked the partial-mip fixes, so
-   every CPU detile of some textures failed without a sign).
+   every CPU detile of some textures failed without a sign). The same holds for history: comments
+   say what is true now and why; how the code got there belongs in the commit message.
 4. **File size:** a warning above 800 lines, a build failure above 1,500 lines (tests excluded). Split
    by responsibility, not by line count. *Check:* vkback's `tests/policy.rs`; current offenders are
    allowlisted with their line counts in `greenfield/tools/policy/oversize.txt` and fail only when
@@ -54,6 +55,10 @@ the platform layer, not emulation.
    hardware's documented behaviour for exactly that input is quoted at the site; a clamp "to be safe"
    is a bug. (c) Our own invariants assert in diagnostics builds. (d) `VKB_STRICT=1` turns every such
    error into an abort with a stack dump; use it when your change touches code those checks cover.
+   (e) A workaround for a proven bug in the game itself is allowed only when it is shown very clearly that
+   the game is at fault (not our decoding or emulation; every other explanation ruled out, evidence in the
+   pull request), there is no other option, and a maintainer approved that specific case. Until then the
+   loud error stays. The workaround names the game bug and its proof at the site and stays counted.
    *Why:* a helper shader clamped indirect mesh records "to be safe"; 136 records a frame ran zero
    groups without a log, which was the black shore and the missing shadow casters.
 10. **Command recording goes through the tape.** New `vkCmd*` calls in vkback use `self.vk.cmd_*`
@@ -137,6 +142,11 @@ the platform layer, not emulation.
 23. **No half fixes left behind.** A fix that only partly solves an issue is removed once the full fix
     is found, with its switches and special cases. The full fix states which earlier changes it
     replaces. A partial fix stays only if it is correct on its own and the full fix builds on it.
+    A workaround is named, not hidden: if you work around a problem in the setup, the build, the tools or
+    the code to finish your change (a file copied by hand, a patched script, a skipped step, a retry until
+    it passes), say so in the pull request, open an issue for the proper fix, and mark the workaround in
+    the code with the issue number. It goes with the fix.
+
 24. **An improvement that measured no gain is kept or dropped on purpose.** The change's description
     answers: (a) could it help in scenes not measured yet? (b) could it help once another bottleneck
     is gone? (c) is it a clean improvement that fits the architecture, or a hack? Keep = yes to (c)
@@ -160,11 +170,50 @@ the platform layer, not emulation.
 28. **Write it down, turn bugs into rules.** Every new finding, and every assumption that turned out
     wrong, goes into `docs/learnings/` with the change. Keep the topic file's "Current state" summary
     current, and mark a contradicted entry `*Superseded YYYY-MM-DD:*` with a pointer to the correction.
+    What does and does not belong in a learning: `docs/learnings/README.md`, "What belongs here".
     When a bug could have been prevented by more care, propose a rule here or a mechanical check.
+    When something went wrong although a rule or learning already covered it, say in the pull request
+    why it was missed (not found, too vague, in the wrong place, a check that passed anyway) and propose
+    the fix for that too.
 29. **Report what you find outside your change** in the pull request or an issue: anything that causes
     problems now or later, rule violations, unproven assumptions, leftovers of an older design, and
     performance below what it should be, with file:line and a one-line reason. When something
     suspicious turns out to be correct, leave a short comment at that spot saying why.
+    Suspicious by definition: a file the build needs that git does not have; a flag every setup sets the
+    same way; a hand-made table derived from the game; a patch of game code; two versions of the same
+    code; a check that passes while the rule it guards is broken. Look at such a thing right away, and
+    ask first whether it should exist at all, before how to make it work.
+    A finding counts as reported only in an issue or a pull request description: a code comment or a
+    learning alone gets lost. Maintainers turn each one into a docs/TASKS.md item, an issue or an answer.
+    Anything known to be incorrect (a loud error that fires, a wrong value, a gap) has a docs/TASKS.md item
+    or an open issue that names it by its searchable text; a learning explains it but does not own it.
+    Before you design around a limit, check that the limit is real in today's code.
+
+30. **A change to code that talks to Vulkan passes a validation run with no new errors.** This covers every
+    change that can change the Vulkan calls vkback or umem make, or the SPIR-V the shader translator produces,
+    and is done before the change is merged. Not needed when the calls and SPIR-V provably stay the same (dead
+    code or a one-setting switch removed with the used path untouched, comments, logs, tests, tools): the pull
+    request says why none was run. The run: the house scene, ~60 s in the world, under
+    `VK_LAYER_KHRONOS_validation` with core checks, thread safety and shader checks, errors only (`docs/tools.md`,
+    "Vulkan validation run"). Every distinct error (VUID) it reports must be on the list in the docs/TASKS.md item
+    "Vulkan validation errors"; a new one blocks the merge until it is fixed. If an unlisted error also shows on the
+    base commit on your machine (another GPU or driver may report more), it goes on the list instead and is not
+    your change's fault. The pull request names the distinct errors found. A fix of a listed error removes its
+    line from docs/TASKS.md in the same pull request. *Why:* RADV accepts much invalid usage, so a run that looks
+    right proves nothing.
+
+31. **One topic per pull request, on current main.** Branch off the current `main`; two topics are two
+    pull requests, not two commits in one. When `main` moves under an open pull request that touches the
+    same files, rebase it before review. Pull requests that depend on each other say so at the top.
+
+32. **Ask for the tool you are missing.** When a tool, data or access would make the work clearly easier
+    (a debugger, a capture tool, a test harness, a script), say so in an issue instead of working around
+    its absence.
+33. **Less code wins: no second path for a case that cannot happen.** Don't add a fallback, spill path
+    or alternative branch for input the console or D3D12's limits cannot produce (more than 64 root
+    parameters or root constant words, more than 8 render targets, ...): such input is broken and fails
+    loudly (rule 9), with a message that says the path is missing on purpose and names the limit
+    (vkback `listrec::beyond_d3d12`). Between two correct versions, prefer the one with fewer code paths.
 
 ## Performance measurements
 
@@ -192,6 +241,9 @@ the platform layer, not emulation.
 
 ## Reviews
 
+- **One rule set for writing and for reviewing.** A review holds code, docs and learnings to the
+  rules in this file, nothing more and nothing less. An objection no rule covers means a rule is
+  missing: it gets added here, so the next author can follow it before anyone reviews.
 - **Reference review** for new code that decodes or maps D3D12 semantics (descriptors, views,
   barriers, indirect operations, fences) and for every cache or skip of Vulkan state or calls: the
   reviewer reads only the diff plus the matching D3D12-path / vkd3d-proton code and answers "where

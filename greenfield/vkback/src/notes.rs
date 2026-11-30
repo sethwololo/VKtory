@@ -11,7 +11,7 @@
 //! spread over the whole window, not only its start. Counts of examples are counts among those
 //! sampled, not of all hits.
 
-use std::collections::BTreeMap;
+use crate::fx::FxMap;
 use std::fmt::Write as _;
 
 /// Distinct examples kept per kind and window.
@@ -97,7 +97,7 @@ impl Issue {
 }
 
 /// Every kind's issue, by kind.
-pub type Issues = BTreeMap<String, Issue>;
+pub type Issues = FxMap<String, Issue>;
 
 impl crate::VulkanBackend {
     /// One hit of kind `cat`, with its example (`Issue::hit`).
@@ -131,7 +131,9 @@ impl crate::VulkanBackend {
 pub fn window_lines(issues: &mut Issues) -> Vec<String> {
     let mut lines = vec![];
     let mut quiet = vec![];
-    for (k, i) in issues.iter_mut() {
+    let mut entries: Vec<_> = issues.iter_mut().collect();
+    entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    for (k, i) in entries {
         let w = i.window();
         if w == 0 {
             quiet.push(format!("{k} ({})", i.n));
@@ -181,7 +183,7 @@ mod tests {
 
     #[test]
     fn a_window_starts_with_its_own_examples() {
-        let mut m = Issues::new();
+        let mut m = Issues::default();
         m.entry("k".into()).or_default().hit(|| "old".into());
         let l = window_lines(&mut m);
         assert!(l[0].contains("+1 this window") && l[0].contains("old (x1)"));

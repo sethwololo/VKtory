@@ -171,9 +171,9 @@ impl crate::VulkanBackend {
         let Some(s) = shared() else { return };
         let hash = self.rt_hash(id);
         let stage = frame::backend::Stage::Compute;
-        let mut views: Vec<(u32, u64)> = self.rec.root_views.iter().filter(|(k, _)| k.0 == stage).map(|(k, a)| (k.1, *a)).collect();
+        let mut views: Vec<(u32, u64)> = self.rec.all_root_views().into_iter().filter(|(k, _)| k.0 == stage).map(|(k, a)| (k.1, a)).collect();
         views.sort_unstable();
-        let mut consts: Vec<(u32, Vec<u32>)> = self.rec.root_consts.iter().filter(|(k, _)| k.0 == stage).map(|(k, w)| (k.1, w.clone())).collect();
+        let mut consts: Vec<(u32, Vec<u32>)> = self.rec.all_root_consts().into_iter().filter(|(k, _)| k.0 == stage).map(|(k, w)| (k.1, w)).collect();
         consts.sort_unstable();
         let (x, y, z) = direct.unwrap_or((0, 0, 0));
         send(Msg::Dispatch { frame: s.frame.load(Relaxed), hash, groups: [x, y, z], threads: self.rec.counted_threads.map_or(0, |t| t[0]), views, consts });
@@ -195,7 +195,7 @@ impl crate::VulkanBackend {
         }
         // The tree writer's own result: its structure's header right after it ran.
         if stage && self.rt_hash(self.rec.cur_pipeline) == *TREE {
-            let a = self.rec.root_views.get(&(frame::backend::Stage::Compute, 0)).copied().unwrap_or(0);
+            let a = self.rec.root_view(frame::backend::Stage::Compute, 0).unwrap_or(0);
             let Some(tm) = self.tm.as_ref() else { return };
             if a % 64 == 0 && tm.locate(a).is_some() && tm.locate(a + 60).is_some() {
                 // SAFETY: both ends of the 64 bytes are mapped title memory.
@@ -254,8 +254,8 @@ impl crate::VulkanBackend {
                     hex(&was),
                     hex(&w),
                     self.pipeline_desc(self.rec.cur_pipeline),
-                    self.rec.root_views,
-                    self.rec.root_consts,
+                    self.rec.all_root_views(),
+                    self.rec.all_root_consts(),
                 );
             }
         }

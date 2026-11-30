@@ -26,6 +26,9 @@ pub struct Dev {
     /// VK_EXT_custom_border_color is enabled with customBorderColorWithoutFormat (umem's device): heap
     /// samplers with other border colours get them (`viewdesc::border_color`).
     pub custom_border: bool,
+    /// VK_KHR_present_id + VK_KHR_present_wait are enabled (umem's device): the presenter learns when each
+    /// frame reached the display (`present::shown`, the display-interval trace).
+    pub present_wait: bool,
     /// The memory layer that owns the device (keeps it alive).
     pub keep: Option<std::sync::Arc<umem::Memory>>,
 }
@@ -106,7 +109,7 @@ impl Dev {
             let limits = props.limits;
             let m5 = has_m5.then(|| ash::khr::maintenance5::Device::new(&instance, &dev));
             let depth_bounds = instance.get_physical_device_features(phys).depth_bounds == vk::TRUE;
-            Ok(Dev { entry, instance, phys, dev, queue, family, mem, pool, name, limits, m5, min_lod: false, depth_bounds, conservative: false, custom_border: false, keep: None })
+            Ok(Dev { entry, instance, phys, dev, queue, family, mem, pool, name, limits, m5, min_lod: false, depth_bounds, conservative: false, custom_border: false, present_wait: false, keep: None })
         }
     }
 
@@ -130,9 +133,10 @@ impl Dev {
             let min_lod = m.has_min_lod();
             let conservative = m.has_conservative();
             let custom_border = m.has_custom_border_color();
+            let present_wait = m.has_present_wait();
             crate::pipejob::DEPTH_CLIP_EXT.store(m.has_depth_clip_enable(), std::sync::atomic::Ordering::Relaxed);
             let depth_bounds = instance.get_physical_device_features(phys).depth_bounds == vk::TRUE;
-            Ok(Dev { entry, instance, phys, dev, queue, family, mem, pool, name, limits, m5, min_lod, depth_bounds, conservative, custom_border, keep: Some(m) })
+            Ok(Dev { entry, instance, phys, dev, queue, family, mem, pool, name, limits, m5, min_lod, depth_bounds, conservative, custom_border, present_wait, keep: Some(m) })
         }
     }
 

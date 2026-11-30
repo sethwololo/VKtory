@@ -1,9 +1,9 @@
 //! The pipeline layout every translated shader is made with: set 0 = the resource descriptor
 //! buffer (bindings 0-6, `desc_counts`), set 1 = 2,048 samplers, set 2 = the pipeline's own static
-//! samplers (nine embedded immutable samplers, `with_samplers`), 256 bytes of push constants, all
-//! stages. The renderer (`VulkanBackend::with_dev`, `pipeline_layout`) and the offline cost tool
-//! (`vk-xlcost`) both make it here, so the tool compiles a shader exactly as a run does (RADV folds
-//! the static samplers into the code).
+//! samplers (as many embedded immutable samplers as its shaders declare, `with_samplers`), 256
+//! bytes of push constants, all stages. The renderer (`VulkanBackend::with_dev`,
+//! `pipeline_layout`) and the offline cost tool (`vk-xlcost`) both make it here, so the tool
+//! compiles a shader exactly as a run does (RADV folds the static samplers into the code).
 use crate::dev::Dev;
 use crate::shader::SamplerDesc;
 use crate::viewdesc;
@@ -45,20 +45,29 @@ pub fn make(d: &Dev, heap_slots: u32) -> Result<Layout, String> {
     }
 }
 
+/// How many set-2 static samplers a pipeline's stages declare: the largest count any stage has,
+/// capped at the nine slots the shader interface has (`s0..s8`). A pipeline whose shaders declare
+/// none gets none, not the nine default samplers it used to get.
+pub fn sampler_slots(counts: impl IntoIterator<Item = u32>) -> usize {
+    counts.into_iter().max().unwrap_or(0).min(9) as usize
+}
+
 /// The layout of one pipeline: sets 0 and 1 of [`make`] plus set 2 with its static samplers
 /// (`descs[i]` = s`i` as its shaders declare it, `None` = the default sampler). Returns the layout,
-/// set 2's layout and the nine samplers (the caller destroys all three with the pipeline).
-pub fn with_samplers(d: &Dev, sets: [vk::DescriptorSetLayout; 2], descs: &[Option<SamplerDesc>; 9]) -> Result<(vk::PipelineLayout, vk::DescriptorSetLayout, Vec<vk::Sampler>), String> {
+/// set 2's layout and the samplers (the caller destroys all three with the pipeline).
+pub fn with_samplers(d: &Dev, sets: [vk::DescriptorSetLayout; 2], descs: &[Option<SamplerDesc>]) -> Result<(vk::PipelineLayout, vk::DescriptorSetLayout, Vec<vk::Sampler>), String> {
     let e = |x: vk::Result| format!("vulkan: {x}");
     let mut samplers = vec![];
     for q in descs {
         samplers.push(sampler(d, q.as_ref())?);
     }
-    let b2: Vec<_> = (0..9)
-        .map(|i| vk::DescriptorSetLayoutBinding::default().binding(i).descriptor_type(vk::DescriptorType::SAMPLER).stage_flags(vk::ShaderStageFlags::ALL).immutable_samplers(std::slice::from_ref(&samplers[i as usize])))
+    let b2: Vec<_> = (0..descs.len())
+        .map(|i| vk::DescriptorSetLayoutBinding::default().binding(i as u32).descriptor_type(vk::DescriptorType::SAMPLER).stage_flags(vk::ShaderStageFlags::ALL).immutable_samplers(std::slice::from_ref(&samplers[i])))
         .collect();
     // SAFETY: plain object creation on a live device; the create infos and samplers outlive the calls.
     unsafe {
+        // The recorder binds set 2's embedded samplers for every pipeline (tape.rs), which needs the flag even
+        // when set 2 is empty; an empty layout with it is valid.
         let l2 = d.dev.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().flags(vk::DescriptorSetLayoutCreateFlags::DESCRIPTOR_BUFFER_EXT | vk::DescriptorSetLayoutCreateFlags::EMBEDDED_IMMUTABLE_SAMPLERS_EXT).bindings(&b2), None).map_err(e)?;
         let layouts = [sets[0], sets[1], l2];
         let push = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::ALL).offset(0).size(256)];
@@ -119,4 +128,19 @@ pub fn sampler(d: &Dev, q: Option<&SamplerDesc>) -> Result<vk::Sampler, String> 
     }
     // SAFETY: plain object creation; the chained structs outlive the call.
     unsafe { d.dev.create_sampler(&ci, None) }.map_err(|e| format!("sampler: {e}"))
+}
+
+#[cfg(test)]
+mod sampler_slot_tests {
+    use super::sampler_slots;
+
+    /// Every stage's count is considered (a vertex shader may declare fewer than the pixel
+    /// shader), and the nine slots of the shader interface are the cap.
+    #[test]
+    fn the_largest_stage_count_decides() {
+        assert_eq!(sampler_slots([]), 0);
+        assert_eq!(sampler_slots([0]), 0);
+        assert_eq!(sampler_slots([0, 2, 1]), 2);
+        assert_eq!(sampler_slots([3, 12]), 9);
+    }
 }

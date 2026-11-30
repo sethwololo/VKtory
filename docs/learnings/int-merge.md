@@ -83,7 +83,7 @@ Open, by severity:
   upload is neither counted nor retried (the polled refresh then sees an unchanged hash).
 - medium (performance), fill.rs "texture title memory partly outside umem (no GPU fill)": 241,857 refused attempts in
   R1's 120 world s (about 2,000 a second), each a walk over the texture's pieces; examples are textures whose larger
-  levels are not committed (0x2b000 of 0xab000). Known direction: docs/ROADMAP.md "live.rs provide ignores hold_from".
+  levels are not committed (0x2b000 of 0xab000). Known direction: docs/TASKS.md "live.rs provide ignores hold_from".
 - low, fill.rs fill ring: a failed 256 MB ring allocation is silent and tried again at every fill; a 5 s
   `wait_semaphores` timeout in the ring-full loop breaks out without a count.
 - low, fill.rs pieces loop: a piece whose device address is not on 4 bytes is reported as "partly outside umem".

@@ -120,7 +120,7 @@ impl VulkanBackend {
                 // Reads of the slots that show the texture act on its twin now (`slot_read_at`).
                 for &s in self.img_slots.get(&id).map_or(&[][..], |v| v.as_slice()) {
                     if self.slot_img.get(s as usize) == Some(&id) {
-                        self.read_hooks.insert(s);
+                        self.slot_flags.set(s, slotcache::FLAG_HOOK);
                     }
                 }
             }

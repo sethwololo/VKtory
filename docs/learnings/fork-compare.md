@@ -174,11 +174,11 @@ not facts about RADV. What maps onto our Vulkan/umem setup:
 - **Tile mapping cost is per call, not per tile:** one `UpdateTileMappings` with K regions is 6-24x cheaper on the
   card than K calls (256 calls 39-55 ms card time vs 1.6-3.5 ms batched). Our analogue is `vkQueueBindSparse`
   (umem's bind flushes: tens of thousands per run, binds merged per flush). Worth one microbench on RADV: cost per
-  call against binds per call, then decide whether flushes should merge across more remaps (roadmap "Remaps during
+  call against binds per call, then decide whether flushes should merge across more remaps (TASKS.md "Remaps during
   streaming: GPU binds").
 - **Where bytes live:** card reads 865 GB/s from VRAM (and from the VRAM-backed upload heap) vs ~20 GB/s from host
   RAM; **shader stores 134 GB/s vs 0.7 GB/s**. If any GPU-written title memory still sits in GTT on our side, that
-  is a large cost: check how much shader-written title memory is in GTT (roadmap "Memory placement: VRAM vs GTT",
+  is a large cost: check how much shader-written title memory is in GTT (TASKS.md "Memory placement: VRAM vs GTT",
   GTT master + VRAM replica plan; C2 already took the CPU view off GPU-only memory).
 - **CPU reads of VRAM-backed CPU-visible memory are ~0.045 GB/s** (block copy), ~6 MB/s dword by dword: same finding
   as ours when the whole pool went to VRAM and boot became unusable. Only CPU-write-only memory belongs there.

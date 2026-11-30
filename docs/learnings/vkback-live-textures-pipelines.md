@@ -9,11 +9,13 @@
   budget and idle sweep mirroring the D3D12 path's `room` / `let_go_idle`; depth twins for
   depth textures' unordered views; pipelines on workers within a 500 ms frame budget, and
   (rect-wait d3e94f83, in greenfield/main) translations and the rect GS waited for within the
-  same budget. *Since greenfield/overlay a69e2d0f:* with `VKB_SHADER_OVERLAY` on (default) the
+  same budget. *Since greenfield/overlay a69e2d0f:* with the compile hold (always on since 2026-11-30) the
   in-frame budget is 50 ms, and a frame that still lost draws to pipelines being made is held at
   its present with "Compiling shaders N/M" on screen (section "Compile hold" below).
+- Pipelines create only the static samplers their shaders declare (2026-11-30, "Static samplers per
+  pipeline" below).
 - Writes through other views of a texture's pages: bink.md (guards cover and re-cover them).
-- Open: world entry after a cold cache costs ~25 s at 1.5-3 fps (docs/ROADMAP.md); garbled textures on the new geometry (geometry.md round 4;
+- Open: world entry after a cold cache costs ~25 s at 1.5-3 fps (docs/TASKS.md); garbled textures on the new geometry (geometry.md round 4;
   texture agent, greenfield/textures).
 
 Branch `greenfield/live3-tex` (on greenfield/live3 8640913b). Runs: `<scratch>/tex-r1` .. `tex-r6`,
@@ -233,3 +235,15 @@ VKB_MODE=2 (standalone), 100-150 s each.
 - Open (needs a GPU run): the cold-cache world entry with the hold (was ~25 s at 1.5-3 fps with the
   500 ms budget); whether the title tolerates presents held for seconds; the 5 s log line's
   "compile hold:" counters.
+
+## Static samplers per pipeline (2026-11-30)
+
+- `layout::with_samplers` made nine embedded immutable samplers and nine set-2 bindings whatever a
+  pipeline's shaders declared, and `pipeline_layout` always filled nine slots; a pipeline with no
+  static samplers still created nine `VkSampler`s. It now takes a slice and the caller passes the
+  largest `static_samplers` count among its stages (`layout::sampler_slots`, capped at the shader
+  interface's nine). A pipeline that declares none creates an empty set 2 and no sampler.
+- *Solid*: unit test `layout::sampler_slot_tests::the_largest_stage_count_decides`; the house scene
+  built 2,374 pipelines with no failure on the reference system (no frame-time claim; the item says
+  the cost is unmeasured). A pipeline whose shaders declare more than its meta says would fail
+  pipeline creation loudly; none did in that run.

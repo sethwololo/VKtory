@@ -179,8 +179,7 @@ impl VulkanBackend {
                 self.write_null_slot(s);
                 let at = heap + u64::from(s) * 32;
                 // Rule 24: the words leave the slot cache when the retry comes (`take_retry_slots` uncaches them).
-                self.slot_retry.clock(self.frame_no);
-                self.slot_retry.failed(at);
+                self.slot_retry_fail(at);
                 self.life.slots_nulled += 1;
             }
         }

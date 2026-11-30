@@ -35,7 +35,6 @@ no state built under the old value that is wrong under the new one.
 | VKB_WAVES | gpu-3 | no | subgroup size is baked into pipelines (made once, cached) |
 | VKB_MEMFLAT, VKB_EARLY_DEPTH | memflat, small | no | translation-time (translate-dir subprocess) and shader cache key |
 | VKB_XOR_DETILE | tex-xor | no | images already filled stay as they were |
-| VKB_SHADER_OVERLAY | overlay | not checked | compile hold vs dropped draws; probably safe per frame, check `flush_held` first |
 | VKB_MERGE_PASS, VKB_NARROW | main | not checked | pass and barrier state that spans draws; would need a switch only at list boundaries |
 | perf-10, streaming-4 (rest) | | none | no other env switches on those branches |
 

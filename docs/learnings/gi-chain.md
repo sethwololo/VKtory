@@ -105,6 +105,10 @@ Order in a frame at the cell: 16 bottom-level structures at a time (c42a3195 x16
 
 - `peek_small` (selfread.rs) kept the bytes of a short write in its pipe; after ~64 KiB every peek of the run failed
   silently (994f0d37).
+- `peek_small` failed a read that fits its 32 KiB limit when the process's pipe was smaller than the read: a
+  short write means a full pipe as much as an unmapped range. With an 8 KiB pipe (`ulimit -p 8`), a 32 KiB read
+  of fully mapped memory was called unreadable, and `selfread::tests::a_peek_that_ends_in_unmapped_memory_leaves_the_pipe_empty`
+  failed on main. The peek now reads the short write and goes on, and drains the pipe on a failure.
 - victory-hle umem.rs `commit_range` returns false for non-GPU attributes without a counter (rule 5).
 - The trace frame's root-view map keeps slots of earlier pipelines (`rec.root_views` is per list, not per pipeline):
   a dump of "slot 3" of a stage that has no slot 3 is another stage's view.

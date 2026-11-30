@@ -60,5 +60,5 @@ runs later: write now").
 - vkback flags still on the triage's REMOVE list (in lib.rs/live.rs/arena.rs and others: LINEAR_INPLACE,
   MERGE_PASS, NARROW, CLEAR_CONVERT, MARKS, PRESENT_CALL, ROOT_VRAM, SYNC, TEX_POLL, TEX_LAZY, TITLE_KIND,
   GPUCMP, KEEP_DESTROYED, FAULT_SITES, ARENA_BLOCK_MB, STATS, HEAP_SLOTS, TRANSLATE_THREADS, PIPE_THREADS,
-  WINDOW, XOR_DETILE, UMEM_BIND_COALESCE), VKB_SHADER_OVERLAY (needs the maintainer's yes), VICTORY_POOL_NO_ASSERT
+  WINDOW, XOR_DETILE, UMEM_BIND_COALESCE), VKB_SHADER_OVERLAY (*done 2026-11-30:* the maintainer kept the line, the switch is gone), VICTORY_POOL_NO_ASSERT
   (needs a decision: it hides a title assert), VICTORY_SHADER_LOOP_LIMIT (translator area).

@@ -177,6 +177,12 @@ struct Presenter {
     skipped: u64,
     cb: vk::CommandBuffer,
     presented: u64,
+    /// The present id of the last present handed over (VK_KHR_present_id; 0: none yet). Ids rise
+    /// across swapchains, as the extension asks of one surface's presents.
+    present_id: u64,
+    /// With present waits on and the latency trace on: the `vkback-shown` thread that learns when
+    /// each frame reached the display (`shown`).
+    shown: Option<std::sync::mpsc::Sender<Shown>>,
     /// The swapchain's device: freed with the presenter.
     dev: ash::Device,
     /// The presenter's own command pool, for `cb` alone. Made, used (reset, record) and destroyed
@@ -242,10 +248,12 @@ impl Presenter {
                 skipped: 0,
                 cb: vk::CommandBuffer::null(),
                 presented: 0,
+                present_id: 0,
+                shown: None,
                 dev: d.dev.clone(),
                 pool: vk::CommandPool::null(),
                 format: vk::Format::UNDEFINED,
-                keep: crate::pipewait::hold_on(),
+                keep: true,
                 held: None,
                 held_full: false,
                 panel: None,
@@ -277,6 +285,9 @@ impl Presenter {
                 .map_err(|e| e.to_string())?;
             p.cb = d.dev.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(p.pool).command_buffer_count(1)).map_err(|e| e.to_string())?[0];
             p.recreate(d)?;
+            if d.present_wait && crate::lat::on() {
+                p.shown = shown(ash::khr::present_wait::Device::new(&d.instance, &d.dev), p.out.clone());
+            }
             Ok(p)
         }
     }
@@ -306,13 +317,11 @@ impl Presenter {
                 .or(formats.first())
                 .copied()
                 .ok_or("no surface format")?;
-            let modes = self.surface_fn.get_physical_device_surface_present_modes(d.phys, self.surface).unwrap_or_default();
-            // Never let the window pace the title's work.
-            let mode = [vk::PresentModeKHR::IMMEDIATE, vk::PresentModeKHR::MAILBOX].into_iter().find(|m| modes.contains(m)).unwrap_or(vk::PresentModeKHR::FIFO);
+            let (mode, count) = present_mode(&caps);
             let old = self.swapchain;
             let ci = vk::SwapchainCreateInfoKHR::default()
                 .surface(self.surface)
-                .min_image_count(caps.min_image_count.max(2).min(if caps.max_image_count == 0 { 8 } else { caps.max_image_count }))
+                .min_image_count(count)
                 .image_format(f.format)
                 .image_color_space(f.color_space)
                 .image_extent(extent)
@@ -328,6 +337,7 @@ impl Presenter {
                 self.swap_fn.destroy_swapchain(old, None);
             }
             self.images = self.swap_fn.get_swapchain_images(self.swapchain).map_err(|e| e.to_string())?;
+            eprintln!("vkback live: swapchain {}x{} {mode:?}, {} images (asked {count}, surface minimum {})", extent.width, extent.height, self.images.len(), caps.min_image_count);
             // The device is idle (above): no present waits on the old ones.
             for s in self.done.drain(..) {
                 d.dev.destroy_semaphore(s, None);
@@ -573,7 +583,7 @@ impl Presenter {
     /// Waits until the presents handed over have run (or were dropped with the thread).
     fn settle(&self) {
         let mut g = lock_out(&self.out.0);
-        while g.queued > 0 {
+        while g.queued > 0 || g.waiting > 0 {
             g = self.out.1.wait(g).unwrap_or_else(|p| p.into_inner());
         }
     }
@@ -776,7 +786,10 @@ impl Presenter {
             d.dev.end_command_buffer(cb).map_err(|e| e.to_string())?;
             // On the submission thread, after the frame's work (`Queued::run`).
             lock_out(&self.out.0).queued += 1;
+            self.present_id += 1;
             let job = Queued {
+                id: d.present_wait.then_some(self.present_id),
+                shown: self.shown.clone(),
                 dev: d.dev.clone(),
                 swap_fn: self.swap_fn.clone(),
                 queue: d.queue,
@@ -846,6 +859,8 @@ impl Drop for Presenter {
 #[derive(Default)]
 struct Out {
     queued: u32,
+    /// Presents the `vkback-shown` thread still waits for (a swapchain is destroyed only once none are).
+    waiting: u32,
     submitted: Option<vk::Result>,
     presented: Option<vk::Result>,
 }
@@ -855,6 +870,10 @@ struct Out {
 /// renderer keeps acquire and recording: acquire never waits (timeout 0), and the command buffer,
 /// semaphores and fence are reused only once `fence` says the blit is done.
 struct Queued {
+    /// The present id (VK_KHR_present_id), when present waits are on.
+    id: Option<u64>,
+    /// The `vkback-shown` thread, told of each present that went out.
+    shown: Option<std::sync::mpsc::Sender<Shown>>,
     dev: ash::Device,
     swap_fn: ash::khr::swapchain::Device,
     queue: vk::Queue,
@@ -882,18 +901,37 @@ impl Queued {
         // needs no sparse-bind wait (and umem's unbinds need not wait for it).
         let q = crate::dev::queue_lock();
         let r = unsafe { self.dev.queue_submit(self.queue, &[si], self.fence) };
+        let t0 = crate::lat::now_ns();
         let p = r.is_ok().then(|| {
             let sc = [self.swapchain];
             let ix = [self.idx];
-            unsafe { self.swap_fn.queue_present(self.queue, &vk::PresentInfoKHR::default().wait_semaphores(&signals).swapchains(&sc).image_indices(&ix)) }
+            let ids = [self.id.unwrap_or(0)];
+            let mut pid = vk::PresentIdKHR::default().present_ids(&ids);
+            let mut info = vk::PresentInfoKHR::default().wait_semaphores(&signals).swapchains(&sc).image_indices(&ix);
+            if self.id.is_some() {
+                info = info.push_next(&mut pid);
+            }
+            unsafe { self.swap_fn.queue_present(self.queue, &info) }
         });
         drop(q);
-        // Latency trace: when the frame really went to the display (the renderer's "present" is when it
+        let t1 = crate::lat::now_ns();
+        // The present call's own time (FIFO must not make it wait for the display: Mesa's X11 WSI hands
+        // FIFO presents to its own queue thread; a long call here would hold the submission thread).
+        if crate::lat::on() {
+            crate::lat::ev_at(t1, "qpcall", self.id.unwrap_or(0), (t1 - t0) / 1000);
+            crate::lat::ev_at(t1, "qpresent", self.idx as u64, self.id.unwrap_or(0));
+        }
+        // Latency trace (`qpresent` above): when the frame really went to the display (the renderer's "present" is when it
         // handled the title's Present; this one follows the frame's submissions on the submission thread,
         // so a stall there, e.g. a long sparse bind flush, shows as a display gap). In-memory buffer, the
         // trace's writer thread writes it (rule 31); the submission thread only appends a line.
-        crate::lat::ev("qpresent", self.idx as u64, 0);
         let mut g = lock_out(&self.out.0);
+        if let (Some(id), Some(tx), Some(Ok(_))) = (self.id, self.shown.as_ref(), p) {
+            g.waiting += 1;
+            if tx.send(Shown { swapchain: self.swapchain, id, at: t1 }).is_err() {
+                g.waiting -= 1;
+            }
+        }
         g.submitted = r.err();
         // Suboptimal (Ok(true)) is shown on as before; out of date makes the swapchain again at the next show.
         g.presented = p.and_then(|p| p.err());
@@ -911,4 +949,60 @@ impl Drop for Queued {
 
 fn color_range() -> vk::ImageSubresourceRange {
     vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1)
+}
+
+/// The present mode and image count (user decision 2026-11-29: vsync for console parity, never the
+/// double-buffered snap). FIFO (always offered, spec): no tearing, every frame waits for a refresh,
+/// and a frame that misses one is shown at the next refresh of the display (165 Hz here: ~6 ms
+/// steps), not at the next multiple of the title's interval, because nothing holds the title to the
+/// display: the renderer acquires with timeout 0 and the present runs on the submission thread.
+/// FIFO_RELAXED would show a late frame at once and tear; MAILBOX/IMMEDIATE (before 2026-11-29)
+/// showed each frame the moment it was done, so uneven frame times reached the screen 1:1 (windowed,
+/// KWin composited them at its refresh anyway: boat old1/fifo1 2026-11-29 measured the same display
+/// intervals). The title window is full screen (victory-hle lifecycle.rs `full_screen`), so KWin runs
+/// the display with VRR (CRTC VRR_ENABLED 1, fs1): FIFO then shows each frame when it is ready inside
+/// the screen's range (48-165 Hz here; below it amdgpu repeats frames). See learnings present.md.
+/// Images: the surface's minimum but at least 3 (one shown, one queued for the next refresh, one being
+/// composed), plus one so a burst of two frames inside one refresh never finds none free (a skipped
+/// frame is a frame lost). The console flips at vblank too (PresentX), its title paces itself with
+/// the frame interval (frame.rs), as here.
+fn present_mode(caps: &vk::SurfaceCapabilitiesKHR) -> (vk::PresentModeKHR, u32) {
+    let max = if caps.max_image_count == 0 { u32::MAX } else { caps.max_image_count };
+    (vk::PresentModeKHR::FIFO, (caps.min_image_count.max(3) + 1).min(max))
+}
+
+/// One present the `vkback-shown` thread waits for.
+struct Shown {
+    swapchain: vk::SwapchainKHR,
+    id: u64,
+    /// When vkQueuePresent returned (ns, CLOCK_MONOTONIC).
+    at: u64,
+}
+
+/// The `vkback-shown` thread (latency trace on, present waits enabled): waits for each present
+/// (vkWaitForPresentKHR, made to be called from another thread than the present) and writes `onscreen id
+/// us` into the latency trace, us = from vkQueuePresent's return to the display. The display-interval
+/// distribution (tools/frec/frames.py) is read from these. Off the title, renderer, submission and
+/// present paths (rule 31): it only waits and appends a trace line. A swapchain is destroyed only once
+/// it waits for none (`settle`).
+fn shown(pw: ash::khr::present_wait::Device, out: Arc<(Mutex<Out>, Condvar)>) -> Option<std::sync::mpsc::Sender<Shown>> {
+    let (tx, rx) = std::sync::mpsc::channel::<Shown>();
+    std::thread::Builder::new()
+        .name("vkback-shown".into())
+        .spawn(move || {
+            while let Ok(s) = rx.recv() {
+                // A second is far past any refresh: a present not shown by then is reported, not waited for.
+                let r = unsafe { pw.wait_for_present(s.swapchain, s.id, 1_000_000_000) };
+                let t = crate::lat::now_ns();
+                match r {
+                    Ok(()) => crate::lat::ev_at(t, "onscreen", s.id, t.saturating_sub(s.at) / 1000),
+                    Err(e) => crate::lat::ev_at(t, "shownerr", s.id, e.as_raw().unsigned_abs() as u64),
+                }
+                let mut g = lock_out(&out.0);
+                g.waiting -= 1;
+                out.1.notify_all();
+            }
+        })
+        .ok()?;
+    Some(tx)
 }

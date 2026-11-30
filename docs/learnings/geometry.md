@@ -24,7 +24,7 @@ Continues live-bridge.md's "2026-11-27: greenfield/geometry (port2 vk30-vk33)". 
   b7a81f5b's clip-space x/y spread (still in vk44, before the slot fix; not re-checked since
   vk50); review items 4, 5, 6, 10, 15 (round 1
   table); `TitleMemory::is_committed` is replay-only, so live watch tools read nothing; closing
-  the title panics (docs/ROADMAP.md).
+  the title panics (docs/TASKS.md).
 - Rounds 1 and 2 are condensed under "History" at the end; round 4 below is the latest hand-off.
 
 ## Hand-off 2026-11-27 07:00 (culling agent, round 4): bindless slots never reached vkback; buildings draw (vk50)

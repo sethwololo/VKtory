@@ -70,7 +70,8 @@ maintainer (<scratch>/flatva/REPORT.md).
   the CPU. The holes are the partial re-poll of streamed-out textures (memory-timeline.md).
 - **Stores by address are bounded today** (vkback stores.rs, `MEMORY_READ_ONLY` in the directory, mirroring
   victory-gpu "Stores are bounded" after the builder wrote garbage over title objects). A flat BDA store has no such
-  guard; it needs a decision before the walkers or builder go flat. *Solid* (code).
+  guard; it needs a decision before the walkers or builder go flat. *Solid* (code). *Decided 2026-11-29* (maintainer):
+  flat stores keep the bounded-stores guard (flatimpl.md).
 
 ## Tools
 

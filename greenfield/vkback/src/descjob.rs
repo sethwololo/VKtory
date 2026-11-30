@@ -47,6 +47,109 @@
 use crate::*;
 use std::sync::{Arc, Condvar, Mutex};
 
+/// All 9 bindings a slot can write in `dbuf0`: 0..=6 at `index`, plus 4 and 5 at `index + RAW_TWIN`.
+pub(crate) const ALL_BINDINGS: u16 = 0x1ff;
+
+/// Per-slot bitmask of bindings in `dbuf0` that may hold a non-null descriptor (`0..RAW_TWIN`).
+///
+/// Reference & invalidation rules (`AGENTS.md` rule 17):
+/// - `victory-gpu` (`HostHeap::make_at` / `null_for`) wrote one D3D12 descriptor per slot; `vkback`
+///   fans a console slot across 9 Vulkan descriptor-buffer bindings (`0..=6` at `index`, plus
+///   `4`/`5` at `index + RAW_TWIN`), so tracking which bindings were written skips redundant null
+///   writes to bindings that still hold `null_blobs[b]`.
+/// - Startup state: `null_fill` initializes every slot across all 9 bindings to
+///   `null_blobs[b]`, and `use_direct_descriptors` copies `dbuf0` byte-for-byte,
+///   so initial mask `0` matches `dbuf0`.
+/// - Marking: every non-null descriptor write to `dbuf0` ORs its binding bits via `queue_desc`
+///   (-> `aside_mark_desc`) or `run_job` (`BufJob::write_mask`).
+/// - Clearing: bits clear only when `write_null_slot` (-> `aside_take_dirty`)
+///   queues `Job::Null { index, mask }` for all dirty bits, or when a synchronous `BufJob` fails
+///   (`Located::Uncommitted` / `Located::Short`) and nulls `j.null_mask`.
+/// - Fallback: any `index >= RAW_TWIN` returns `ALL_BINDINGS` (`0x1ff`), never skipping a null write.
+/// - Enforced: `queue_write` reports a write to `dbuf0` that comes neither from `queue_desc` nor from a
+///   descriptor job (`queue_write_raw`), so a new writer that would bypass the marks is caught loudly.
+#[derive(Default)]
+pub(crate) struct SlotMasks {
+    bits: Vec<u16>,
+}
+
+impl SlotMasks {
+    #[inline]
+    fn bit_of(binding: u32, index: u32) -> Option<(u32, u16)> {
+        if index < crate::RAW_TWIN {
+            (binding < 7).then_some((index, 1u16 << binding))
+        } else {
+            let slot = index - crate::RAW_TWIN;
+            if slot < crate::RAW_TWIN {
+                match binding {
+                    4 => Some((slot, 1 << 7)),
+                    5 => Some((slot, 1 << 8)),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }
+    }
+
+    #[inline]
+    fn mark(&mut self, index: u32, mask: u16) {
+        if mask == 0 || index >= crate::RAW_TWIN {
+            return;
+        }
+        if self.bits.is_empty() {
+            self.bits.resize(crate::RAW_TWIN as usize, 0);
+        }
+        self.bits[index as usize] |= mask;
+    }
+
+    #[inline]
+    fn mark_desc(&mut self, binding: u32, index: u32) {
+        if let Some((slot, bit)) = Self::bit_of(binding, index) {
+            self.mark(slot, bit);
+        }
+    }
+
+    #[inline]
+    fn get(&self, index: u32) -> u16 {
+        if index >= crate::RAW_TWIN {
+            return ALL_BINDINGS;
+        }
+        self.bits.get(index as usize).copied().unwrap_or(0)
+    }
+
+    #[inline]
+    fn take(&mut self, index: u32) -> u16 {
+        if index >= crate::RAW_TWIN {
+            return ALL_BINDINGS;
+        }
+        self.bits.get_mut(index as usize).map_or(0, std::mem::take)
+    }
+
+    #[inline]
+    fn clear(&mut self, index: u32) {
+        if let Some(m) = self.bits.get_mut(index as usize) {
+            *m = 0;
+        }
+    }
+}
+
+/// Calls `f(binding, slot_index)` for each binding set in `mask`.
+#[inline]
+fn null_bindings(index: u32, mask: u16, mut f: impl FnMut(u32, u32)) {
+    let mut m = mask & ALL_BINDINGS;
+    while m != 0 {
+        let b = m.trailing_zeros();
+        m &= m - 1;
+        match b {
+            0..=6 => f(b, index),
+            7 => f(4, index + crate::RAW_TWIN),
+            8 => f(5, index + crate::RAW_TWIN),
+            _ => {}
+        }
+    }
+}
+
 /// The located part of a buffer view (`write_buffer` after its stride table, address-0 and
 /// alignment checks).
 #[derive(Clone, Copy)]
@@ -64,14 +167,40 @@ pub(crate) struct BufJob {
     /// The slot's t255 stride entry, written with its view address (`addr`, 0 for a CBV) into
     /// the stride table (`write_buffer`): one job, not two byte jobs beside this one.
     pub entry: Option<u32>,
+    /// Bindings dirty for `index` before this job (filled by `run_job`).
+    pub null_mask: u16,
+}
+
+impl BufJob {
+    /// Bindings in `dbuf0` this buffer job can make non-null.
+    #[inline]
+    fn write_mask(&self) -> u16 {
+        let mut m = if self.cbv {
+            (1 << 6) | (1 << 7)
+        } else if self.kind == 0 {
+            1 << 4
+        } else {
+            (1 << 4) | (1 << 5)
+        };
+        if self.twin {
+            m |= 1 << 7;
+            if self.kind != 0 {
+                m |= 1 << 8;
+            }
+        }
+        if let Some((srv, _)) = self.texel {
+            m |= if srv { 1 << 2 } else { 1 << 3 };
+        }
+        m
+    }
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Job {
     /// Bytes at an offset of buffer `sel` (0 resources, 1 samplers, 2 stride table).
     Bytes { sel: u8, len: u8, off: u64, data: [u8; crate::DESC_MAX] },
-    /// Null descriptors in every binding of the slot and its raw twin (`write_null_slot`).
-    Null(u32),
+    /// Null descriptors in the dirty `mask` bindings of `index` (`write_null_slot`).
+    Null { index: u32, mask: u16 },
     Buf(BufJob),
 }
 
@@ -187,7 +316,7 @@ impl Ctx {
     pub(crate) fn run(&self, job: &Job, mem: Option<&umem::Memory>, out: &mut Sink, notes: &mut Notes) -> Located {
         match job {
             Job::Bytes { sel, len, off, data } => out(*sel, *off, &data[..*len as usize]),
-            &Job::Null(index) => self.null_slot(out, index),
+            &Job::Null { index, mask } => self.null_slot(out, index, mask),
             Job::Buf(b) => {
                 if let Some(e) = b.entry {
                     let va = if b.cbv { 0 } else { b.addr };
@@ -200,15 +329,12 @@ impl Ctx {
         Located::Yes
     }
 
-    /// `write_null_slot`'s bytes: null descriptors in every binding (and the raw twin's).
-    fn null_slot(&self, out: &mut Sink, index: u32) {
-        for b in 0..7u32 {
+    /// `write_null_slot`'s bytes: null descriptors in the bindings `mask` names.
+    fn null_slot(&self, out: &mut Sink, index: u32, mask: u16) {
+        null_bindings(index, mask, |b, slot| {
             let blob = self.null[b as usize];
-            self.desc(out, b, index, &blob);
-            if b == 4 || b == 5 {
-                self.desc(out, b, index + RAW_TWIN, &blob);
-            }
-        }
+            self.desc(out, b, slot, &blob);
+        });
     }
 
     /// `write_buffer` from `locate_span` on, then `write_twin` and `write_texel` (moved here from
@@ -218,12 +344,12 @@ impl Ctx {
         crate::maporder::check(addr, len);
         let Some(loc) = mem.and_then(|m| m.locate_span(addr as usize, len)) else {
             // Null, not the slot's previous view.
-            self.null_slot(out, index);
+            self.null_slot(out, index, j.null_mask);
             return Located::Uncommitted;
         };
         // Cut at the run and the device's limit, counted (`view_range`); nothing left: null.
         let Some(range) = self.view_range(notes, index, addr, len, &loc, RangeKind::Storage) else {
-            self.null_slot(out, index);
+            self.null_slot(out, index, j.null_mask);
             return Located::Short;
         };
         // The view's descriptors, each made once: an SRV is one storage-buffer descriptor (slot), a
@@ -244,10 +370,13 @@ impl Ctx {
             self.desc(out, 4, index, &ssbo);
         }
         if j.twin {
-            // `write_twin`: the twin views the same bytes.
+            // `write_twin`: the twin views the same bytes; null binding 5 only if it was dirty.
             self.desc(out, 4, index + RAW_TWIN, &ssbo);
-            let rw = if j.kind == 1 { ssbo } else { self.null[5] };
-            self.desc(out, 5, index + RAW_TWIN, &rw);
+            if j.kind == 1 {
+                self.desc(out, 5, index + RAW_TWIN, &ssbo);
+            } else if j.null_mask & (1 << 8) != 0 {
+                self.desc(out, 5, index + RAW_TWIN, &self.null[5]);
+            }
         }
         if let Some((srv, format)) = j.texel {
             // `write_texel` (the view is on 4 bytes and committed).
@@ -353,6 +482,8 @@ pub(crate) struct Aside {
     failed: bool,
     /// Issues of the jobs run at the join, merged at the next `aside_begin`.
     notes: Notes,
+    /// Bindings written non-null per slot in `dbuf0` (`0..RAW_TWIN`).
+    dirty: SlotMasks,
 }
 
 impl Aside {
@@ -478,13 +609,38 @@ impl VulkanBackend {
         s.done < s.sent
     }
 
+    /// Queues a write the GPU performs in command order. Not for the resource descriptor buffer
+    /// (`dbuf0`): its writes go through `queue_desc` or a descriptor job, which keep the per-slot
+    /// dirty-binding marks (`SlotMasks`) that `write_null_slot` relies on; one here is reported.
+    pub(crate) fn queue_write(&mut self, buf: vk::Buffer, off: u64, bytes: &[u8]) {
+        if buf == self.dbuf0.buf {
+            umem::loud::invariant("resource descriptor buffer written past the dirty-binding marks", || format!("+{off:#x} len {}: use queue_desc or a descriptor job", bytes.len()));
+        }
+        self.queue_write_raw(buf, off, bytes);
+    }
+
+    #[inline]
+    pub(crate) fn aside_mark_desc(&self, binding: u32, index: u32) {
+        self.aside.borrow_mut().dirty.mark_desc(binding, index);
+    }
+
+    #[inline]
+    pub(crate) fn aside_take_dirty(&self, index: u32) -> u16 {
+        self.aside.borrow_mut().dirty.take(index)
+    }
+
     /// Runs `job` now, or collects it while an Execute's slots are made aside.
     pub(crate) fn desc_job(&mut self, job: Job) -> Located {
         self.run_job(job, false)
     }
 
     /// `desc_job`; `now`: run here even while collecting (its bytes are still collected, in order).
-    pub(crate) fn run_job(&mut self, job: Job, now: bool) -> Located {
+    pub(crate) fn run_job(&mut self, mut job: Job, now: bool) -> Located {
+        if let Job::Buf(ref mut b) = job {
+            let mut a = self.aside.borrow_mut();
+            b.null_mask = a.dirty.get(b.index);
+            a.dirty.mark(b.index, b.write_mask());
+        }
         if !now && self.aside.borrow_mut().collect(job) {
             return Located::Yes;
         }
@@ -497,7 +653,7 @@ impl VulkanBackend {
             self.note("descriptor job run on the renderer while a helper batch is in flight (order lost)", || {
                 let what = match &job {
                     Job::Bytes { sel, off, .. } => format!("bytes buffer {sel} +{off:#x}"),
-                    Job::Null(i) => format!("null slot {i}"),
+                    Job::Null { index, .. } => format!("null slot {index}"),
                     Job::Buf(b) => format!("buffer view slot {}", b.index),
                 };
                 format!("{what}; index slots {index_slots}, in a list {in_list}")
@@ -516,7 +672,12 @@ impl VulkanBackend {
         let mem: Option<&umem::Memory> = self.tm.as_ref().map(|t| unsafe { &*Arc::as_ptr(&t.m) });
         let mut notes = Notes::default();
         let bufs = [self.dbuf0.buf, self.dbuf1.buf, self.strides.as_ref().map_or(vk::Buffer::null(), |b| b.buf)];
-        let r = ctx.run(&job, mem, &mut |s, o, b| self.queue_write(bufs[s as usize], o, b), &mut notes);
+        let r = ctx.run(&job, mem, &mut |s, o, b| self.queue_write_raw(bufs[s as usize], o, b), &mut notes);
+        if r != Located::Yes
+            && let Job::Buf(ref b) = job
+        {
+            self.aside.borrow_mut().dirty.clear(b.index);
+        }
         let mut a = self.aside.borrow_mut();
         if a.ctx.is_none() {
             a.ctx = Some(ctx);
@@ -701,5 +862,52 @@ mod tests {
         assert!(!a.collect(bytes(0)));
         assert!(a.take_batch(Vec::new).is_none());
         assert!(!a.sent && a.jobs.is_empty());
+    }
+
+    #[test]
+    fn slot_masks_track_dirty_bindings_and_twins() {
+        let mut m = SlotMasks::default();
+        assert_eq!(m.get(5), 0);
+        assert_eq!(m.take(5), 0);
+
+        // Normal bindings 0..6 and twin bindings 4/5 at index + RAW_TWIN.
+        m.mark_desc(0, 5);
+        m.mark_desc(4, 5 + crate::RAW_TWIN);
+        m.mark_desc(5, 5 + crate::RAW_TWIN);
+        assert_eq!(m.get(5), (1 << 0) | (1 << 7) | (1 << 8));
+        assert_eq!(m.take(5), (1 << 0) | (1 << 7) | (1 << 8));
+        assert_eq!(m.get(5), 0);
+
+        m.mark(7, 1 << 4);
+        assert_eq!(m.get(7), 1 << 4);
+        m.clear(7);
+        assert_eq!(m.get(7), 0);
+
+        // Above RAW_TWIN: conservative fallback returns ALL_BINDINGS.
+        assert_eq!(m.get(crate::RAW_TWIN), ALL_BINDINGS);
+        assert_eq!(m.take(crate::RAW_TWIN + 42), ALL_BINDINGS);
+    }
+
+    #[test]
+    fn buf_job_write_mask_and_null_bindings() {
+        let srv = BufJob { index: 10, kind: 0, cbv: false, twin: true, addr: 0x1000, len: 64, texel: None, entry: None, null_mask: 0 };
+        assert_eq!(srv.write_mask(), (1 << 4) | (1 << 7));
+        let uav_texel = BufJob { index: 10, kind: 1, cbv: false, twin: true, addr: 0x1000, len: 64, texel: Some((false, 28)), entry: None, null_mask: 0 };
+        assert_eq!(uav_texel.write_mask(), (1 << 3) | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 8));
+        let cbv = BufJob { index: 10, kind: 0, cbv: true, twin: true, addr: 0x1000, len: 64, texel: None, entry: None, null_mask: 0 };
+        assert_eq!(cbv.write_mask(), (1 << 6) | (1 << 7));
+
+        let collect = |mask: u16| {
+            let mut out = Vec::new();
+            null_bindings(10, mask, |b, s| out.push((b, s)));
+            out
+        };
+        assert_eq!(collect(0), vec![]);
+        assert_eq!(collect(1 << 0), vec![(0, 10)]);
+        assert_eq!(collect(srv.write_mask()), vec![(4, 10), (4, 10 + crate::RAW_TWIN)]);
+        assert_eq!(
+            collect(ALL_BINDINGS),
+            vec![(0, 10), (1, 10), (2, 10), (3, 10), (4, 10), (5, 10), (6, 10), (4, 10 + crate::RAW_TWIN), (5, 10 + crate::RAW_TWIN)]
+        );
     }
 }

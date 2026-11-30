@@ -340,7 +340,8 @@ greenfield/parity-pipe: counts per 5 s in the prison cell after the cutscene ski
   second per frame, then dropped; count shown in a GDI popup, 06a07fa8 overlay.rs on linux/avatarmanz).
   vkback: *different* (greenfield/overlay a69e2d0f, pipewait.rs): frames with drops are held at the
   present until the batch is made, "Compiling shaders N/M" drawn into the swapchain; reason in
-  vkback-live-textures-pipelines.md "Compile hold". `VKB_SHADER_OVERLAY=0` restores the drop behaviour.
+  vkback-live-textures-pipelines.md "Compile hold". *Superseded 2026-11-30:* the overlay switch only hid the line (draws wait either way) and is
+  gone; the line is always shown.
 
 ## Descriptors, views, samplers, formats
 

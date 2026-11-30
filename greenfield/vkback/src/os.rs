@@ -137,29 +137,52 @@ impl Peeker {
         {
             let (r, w) = (self.r, self.w);
             let n = out.len();
-            // SAFETY: the kernel copies from our address space with its fault-safe copy (EFAULT, never a signal).
-            let wrote = unsafe { libc::write(w, addr as *const c_void, n) };
-            if wrote != n as isize {
-                // A range that is readable only at its start is written in part: those bytes must leave the
-                // pipe again, or they stay in it for good and, once it is full, every later peek fails
-                // (gi-chain run t1: after two such ranges every read of the run was "unreadable").
-                let mut left = wrote.max(0) as usize;
-                while left > 0 {
-                    // SAFETY: `out` holds at least `left.min(n)` bytes.
-                    let got = unsafe { libc::read(r, out.as_mut_ptr().cast(), left.min(n)) };
-                    if got <= 0 {
-                        break;
-                    }
-                    left -= got as usize;
+            let mut done = 0;
+            while done < n {
+                // SAFETY: the kernel copies from our address space with its fault-safe copy (EFAULT, never a
+                // signal); `out` has room for the bytes after `done`.
+                let wrote = unsafe { libc::write(w, (addr as *const u8).add(done).cast(), n - done) };
+                if wrote <= 0 {
+                    // EFAULT: a byte in the range is not mapped. EAGAIN: the pipe held bytes from a
+                    // failed read. Either way nothing may stay in the pipe.
+                    self.drain();
+                    return false;
                 }
-                return false;
+                let wrote = wrote as usize;
+                let mut got = 0;
+                while got < wrote {
+                    // SAFETY: the pipe holds `wrote` bytes and `out` has room for them.
+                    let rn = unsafe { libc::read(r, out[done + got..].as_mut_ptr().cast(), wrote - got) };
+                    if rn <= 0 {
+                        self.drain();
+                        return false;
+                    }
+                    got += rn as usize;
+                }
+                done += wrote;
+                // A short write is a full pipe (8 KiB here, `ulimit -p 8`) or an unmapped page after
+                // `done`; the next write tells which (gi-chain run t1 was the unmapped case). Upstream 6dc6499.
             }
-            // SAFETY: `out` holds `n` bytes.
-            unsafe { libc::read(r, out.as_mut_ptr().cast(), n) == n as isize }
+            true
         }
         #[cfg(windows)]
         {
             read_own_windows(addr, out)
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Peeker {
+    /// Empties the pipe after a failed read, so the next peek starts from an empty one.
+    fn drain(&self) {
+        let mut junk = [0u8; 4096];
+        loop {
+            // SAFETY: `junk` is ours; the pipe is non-blocking.
+            let n = unsafe { libc::read(self.r, junk.as_mut_ptr().cast(), junk.len()) };
+            if n <= 0 {
+                return;
+            }
         }
     }
 }

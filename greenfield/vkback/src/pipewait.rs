@@ -99,14 +99,6 @@ impl From<&str> for NotMade {
     }
 }
 
-/// `VKB_SHADER_OVERLAY=0`: no on-screen line while pipelines are waited for (the window keeps the
-/// last frame shown). Draws wait either way. Default on.
-/// Owner: cold-cache agent (greenfield/cold-cache, 2026-11-27; the overlay agent made it).
-/// Reason: the user asked for the line to be switchable. Removal: once the user settles on it.
-pub fn hold_on() -> bool {
-    crate::envc!("VKB_SHADER_OVERLAY").map_or(true, |v| v != "0")
-}
-
 /// How long the renderer waits for pipelines before the on-screen line is shown.
 const OVERLAY_AFTER: Duration = Duration::from_millis(200);
 /// How long the line stays over the title's frames after a wait that showed it.
@@ -122,8 +114,6 @@ const PROBE_EVERY: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 pub struct Hold {
-    /// The line is shown (`hold_on`).
-    pub on: bool,
     /// The game window's presenter (moved here from `live::Live`: the line is shown from the
     /// backend's waits too).
     pub window: crate::present::Window,
@@ -156,7 +146,7 @@ pub struct Hold {
 
 impl Hold {
     pub fn new() -> Hold {
-        Hold { on: hold_on(), ..Default::default() }
+        Hold::default()
     }
 
     /// Whether pipeline `id` was given up as stuck and is not made yet.
@@ -254,7 +244,7 @@ impl VulkanBackend {
         let now = Instant::now();
         let began = *self.hold.stall_began.get_or_insert(now);
         self.workers_busy(true);
-        if !self.hold.on || (now - began < OVERLAY_AFTER && !self.lingering(now)) || self.hold.last_line.is_some_and(|t| now - t < OVERLAY_EVERY) {
+        if (now - began < OVERLAY_AFTER && !self.lingering(now)) || self.hold.last_line.is_some_and(|t| now - t < OVERLAY_EVERY) {
             return;
         }
         self.hold.last_line = Some(now);
@@ -270,7 +260,7 @@ impl VulkanBackend {
 
     /// Shows the title's frame `src` in the game window: whether it was shown.
     pub fn show_title(&mut self, src: ash::vk::Image, w: u32, h: u32, fmt: ash::vk::Format, log: &mut dyn FnMut(&str)) -> bool {
-        let text = (self.hold.on && self.lingering(Instant::now())).then(|| self.line_counts());
+        let text = self.lingering(Instant::now()).then(|| self.line_counts());
         let line = text.as_ref().map(|(t, done, total)| (t.as_str(), *done, *total));
         let mut win = std::mem::take(&mut self.hold.window);
         let shown = win.show(&self.d, &|f| self.queue_call(f), crate::present::Source::Title { src, w, h, fmt, line }, log);

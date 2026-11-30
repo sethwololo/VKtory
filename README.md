@@ -18,10 +18,10 @@ repository holds no game files, shaders, captures, saves or data tables (see
 
 - **Not 30 fps yet.** The title targets 30 fps. On the reference system (RX 9070 XT) the reference scenes run at
   roughly 22-23 fps, with long stalls and hitches while the world streams in. See
-  [docs/ROADMAP.md](docs/ROADMAP.md) for the current numbers.
+  [docs/TASKS.md](docs/TASKS.md) for the current numbers.
 - **Not at console parity yet.** Lighting, ray tracing, LOD transitions and other effects still differ from the
   console in places, some things are missing (e.g. headlights cast no light), and there are known visual bugs.
-  The list of known issues is in the roadmap.
+  The list of known issues is in docs/TASKS.md.
 - **No builds are published.** There are no releases, binaries or installers, and there won't be until it is
   ready. You build it yourself, and you need your own copy of the title.
 - **Expect crashes, black screens and breaking changes.** Interfaces, formats and scripts change without notice.
@@ -43,7 +43,7 @@ If you want to help get it there, start with [CONTRIBUTING](#contributing) and
 | Frame tools | `greenfield/frame`, `greenfield/vicrec` | Decoding, replay and statistics for recorded frames |
 
 `crates/victory-gpu` and parts of `crates/victory-hle` still carry pieces of the original D3D12
-path. They are being slimmed down (see the roadmap).
+path. They are being slimmed down (see docs/TASKS.md).
 
 ## Status (2026-11-30)
 
@@ -83,7 +83,7 @@ prison cell both the GPU (~35 ms a frame, mostly ray-tracing and GI compute) and
 - No vsync yet: frame-time variation reaches the screen directly.
 - The first start after a translator change is slow while shaders are translated again.
 
-The full list of open work, with what is known and where to start: [docs/ROADMAP.md](docs/ROADMAP.md).
+The full list of open work, with what is known and where to start: [docs/TASKS.md](docs/TASKS.md).
 
 ## Target system
 
@@ -147,7 +147,7 @@ switch (`VKB_*`, `UMEM_*`, `VICTORY_*`) is documented where it is read, and list
 ## Contributing
 
 **Don't ask for permission first: fork, build it, and show it working.** Pick an item from
-[docs/ROADMAP.md](docs/ROADMAP.md) or anything else you want to work on, including NVIDIA, Intel or Windows
+[docs/TASKS.md](docs/TASKS.md) or anything else you want to work on, including NVIDIA, Intel or Windows
 support, and do it in your own fork. Once you have something that works and is measured, open a pull request
 and we talk about merging it. Issues are for bugs you can show and findings you measured, not for asking
 whether something would be accepted.

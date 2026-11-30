@@ -81,7 +81,23 @@ impl Exit {
 }
 
 impl VulkanBackend {
+    pub(crate) fn rebuild_view_heaps(&mut self) {
+        self.view_heaps = self.heaps.values().filter(|h| h.kind == 0).map(|h| (h.start, h.start + u64::from(h.count) * 32)).collect();
+        self.view_heaps.sort_unstable_by_key(|&(s, e)| std::cmp::Reverse(e - s));
+        self.primary_view_heap = self.view_heaps.first().copied().unwrap_or((0, 0));
+    }
+
+    #[inline]
+    pub(crate) fn slot_index(&self, addr: u64) -> Option<u32> {
+        let (s, e) = self.primary_view_heap;
+        if addr >= s && addr < e {
+            return Some(((addr - s) >> 5) as u32);
+        }
+        self.view_heaps.get(1..)?.iter().find(|&&(s, e)| addr >= s && addr < e).map(|&(s, _)| ((addr - s) >> 5) as u32)
+    }
+
     /// A slot read whose words are unchanged (live's cache hit): only precise sync's read set.
+    #[inline]
     pub fn slot_read_at(&mut self, addr: u64) {
         if self.precise && !self.direct {
             self.cur_reads.insert(addr);
@@ -90,10 +106,15 @@ impl VulkanBackend {
             return;
         }
         let Some(index) = self.slot_index(addr) else { return };
-        // Most slots read show neither a twin nor an unaligned copy: one bit, not two lookups.
-        if !self.read_hooks.contains(index) {
+        // Most slots read show neither a twin nor an unaligned copy: one nibble, not three lookups.
+        if u64::from(index) < SLOT_STRIDES_COUNT && !self.slot_flags.has(index, slotcache::FLAG_HOOK) {
             return;
         }
+        self.slot_read_hook(index);
+    }
+
+    #[cold]
+    fn slot_read_hook(&mut self, index: u32) {
         if !self.twins.is_empty() {
             self.twin_read(index);
         }
@@ -105,6 +126,13 @@ impl VulkanBackend {
 
     /// `Backend::write_view`: slot `v.addr` shows the view its words resolved to.
     pub(crate) fn write_slot(&mut self, v: &SlotView) {
+        self.write_slot_uncounted(v);
+        // Counted, not timed (two clock reads per write were a measurable cost; the time is in
+        // live's slot_reads).
+        self.pf_count("be: write_view (descriptor writes; count only)");
+    }
+
+    pub(crate) fn write_slot_uncounted(&mut self, v: &SlotView) {
         if self.precise && !self.direct && self.epoch_reads.contains(&v.addr) {
             self.conflict = true;
         }
@@ -453,7 +481,7 @@ impl VulkanBackend {
                 match self.twin_view(resource, plane, key) {
                     Some(r) => {
                         self.twin_slots.insert(index, (resource, plane));
-                        self.read_hooks.insert(index);
+                        self.slot_flags.set(index, slotcache::FLAG_HOOK);
                         r
                     }
                     None => {
@@ -476,9 +504,13 @@ impl VulkanBackend {
         };
         match r {
             Ok(view) => {
-                let im = match self.twin_slots.get(&index) {
-                    Some(&k) if k.0 == resource => self.twins.get(&k).map(|t| t.image),
-                    _ => self.images.get(&resource).map(|i| i.image),
+                let im = if !srv && !self.twin_slots.is_empty() {
+                    match self.twin_slots.get(&index) {
+                        Some(&k) if k.0 == resource => self.twins.get(&k).map(|t| t.image),
+                        _ => self.images.get(&resource).map(|i| i.image),
+                    }
+                } else {
+                    self.images.get(&resource).map(|i| i.image)
                 };
                 // Before `hold_new`: a slot held null now shows the image later without a write.
                 self.texback_slot(index, (!srv).then_some(resource));
@@ -493,6 +525,7 @@ impl VulkanBackend {
                 self.queue_desc(binding, index, &blob);
                 self.pf("be:   image descriptor blob + queue", ta);
                 self.show_image(index, im);
+                self.slot_flags.set(index, slotcache::FLAG_IMAGE);
                 if self.placed_keys.contains_key(&resource) || self.evictable(resource) {
                     self.slot_set(index, Some(resource));
                 }
@@ -508,9 +541,24 @@ impl VulkanBackend {
         let exit = body();
         self.slot_exit(v.addr, exit);
         self.stride_zeros_owed();
-        // Counted, not timed (two clock reads per write were a measurable cost; the time is in
-        // live's slot_reads).
-        self.pf_count("be: write_view (descriptor writes; count only)");
+    }
+
+    pub(crate) fn slot_retry_fail(&mut self, addr: u64) -> u32 {
+        self.slot_retry.clock(self.frame_no);
+        if let Some(i) = self.slot_index(addr) {
+            self.slot_flags.set(i, slotcache::FLAG_RETRY);
+        }
+        self.slot_retry.failed(addr)
+    }
+
+    pub(crate) fn slot_retry_done(&mut self, addr: u64) -> Option<u32> {
+        if self.slot_retry.is_empty() {
+            return None;
+        }
+        if let Some(i) = self.slot_index(addr) && u64::from(i) < SLOT_STRIDES_COUNT && !self.slot_flags.clear(i, slotcache::FLAG_RETRY) {
+            return None;
+        }
+        self.slot_retry.done(addr)
     }
 
     /// What a slot write's exit asks for (`Exit::after`): the retry of a failure that can pass, the
@@ -518,8 +566,7 @@ impl VulkanBackend {
     fn slot_exit(&mut self, addr: u64, exit: Exit) {
         match exit.after() {
             After::Retry => {
-                self.slot_retry.clock(self.frame_no);
-                let tries = self.slot_retry.failed(addr);
+                let tries = self.slot_retry_fail(addr);
                 self.note("slot left null for a cause that can pass (written again later)", || format!("{addr:#x} (try {tries})"));
                 return;
             }
@@ -527,11 +574,9 @@ impl VulkanBackend {
             After::Keep | After::Other => {}
         }
         // Whatever retry the slot owed is over: it is written, or its words changed.
-        if !self.slot_retry.is_empty() {
-            if let Some(tries) = self.slot_retry.done(addr) {
-                if exit == Exit::Written {
-                    self.note("slot written at a retry (what it lacked is there now)", || format!("{addr:#x} after {tries} tries"));
-                }
+        if let Some(tries) = self.slot_retry_done(addr) {
+            if exit == Exit::Written {
+                self.note("slot written at a retry (what it lacked is there now)", || format!("{addr:#x} after {tries} tries"));
             }
         }
     }
@@ -540,25 +585,30 @@ impl VulkanBackend {
     /// are no longer readable title memory, or Live leaves it null (`Live::stale_words`). Its
     /// retry is over; the title's next write of the slot is an ordinary one.
     pub fn retry_dropped(&mut self, addr: u64, why: &str) {
-        self.slot_retry.done(addr);
+        self.slot_retry_done(addr);
         self.note(why, || format!("{addr:#x}"));
     }
 
     /// Before a slot is written (`write_view`): what it showed goes (its image, twin, copy of an
     /// unaligned view, stride table entries).
     pub(crate) fn slot_reset(&mut self, index: u32) {
-        self.read_hooks.remove(index);
-        self.slot_set(index, None);
-        self.show_image(index, None);
-        self.twin_slots.remove(&index);
-        self.texback_slot(index, None);
-        self.exact.detach(index, self.serial + 1);
+        let oob = u64::from(index) >= SLOT_STRIDES_COUNT;
+        let prev = self.slot_flags.take_bits(index, slotcache::FLAG_HOOK | slotcache::FLAG_IMAGE | slotcache::FLAG_BUFFER);
+        if (prev & slotcache::FLAG_HOOK) != 0 || oob {
+            self.twin_slots.remove(&index);
+            self.texback_slot(index, None);
+            self.exact.detach(index, self.serial + 1);
+        }
+        if (prev & slotcache::FLAG_IMAGE) != 0 || oob {
+            self.slot_set(index, None);
+            self.show_image(index, None);
+        }
         // As victory-gpu's slot write: stride 0 and address 0 unless the new view is a buffer's
         // (`write_buffer` writes those); only for slots that held a buffer view, the rest are 0.
         // Owed until the write ends (`write_slot`): a buffer view written over a buffer view
         // writes its own entries, and the zeros before them were two jobs per slot for nothing.
         self.stride_zeros_owed();
-        if self.buffer_slots.remove(index) {
+        if (prev & slotcache::FLAG_BUFFER) != 0 {
             self.stride_owed = Some(index);
         }
     }
@@ -585,12 +635,13 @@ impl VulkanBackend {
             }
         }
         if let Some(id) = new {
+            self.slot_flags.set(index, slotcache::FLAG_IMAGE);
             if self.slot_img.len() <= index as usize {
                 self.slot_img.resize(index as usize + 1, 0);
             }
             self.slot_img[index as usize] = id;
             if !self.twins.is_empty() && self.has_twin(id) {
-                self.read_hooks.insert(index);
+                self.slot_flags.set(index, slotcache::FLAG_HOOK);
             }
             let n = self.naming.entry(id).or_insert(0);
             *n += 1;
@@ -610,13 +661,21 @@ impl VulkanBackend {
         }
     }
 
-    /// Null descriptors at a shader-visible slot, in every binding it can be read through (and its
+    /// Null descriptors at a shader-visible slot, across the bindings written non-null (and its
     /// raw twin).
     pub(crate) fn write_null_slot(&mut self, index: u32) {
-        self.show_image(index, None);
+        let oob = u64::from(index) >= SLOT_STRIDES_COUNT;
+        if self.slot_flags.has(index, slotcache::FLAG_IMAGE) || oob {
+            self.show_image(index, None);
+        }
         // Its copy of an unaligned view, if any, is no longer shown here.
-        self.exact.detach(index, self.serial + 1);
-        self.desc_job(descjob::Job::Null(index));
+        if self.slot_flags.has(index, slotcache::FLAG_HOOK) || oob {
+            self.exact.detach(index, self.serial + 1);
+        }
+        let mask = self.aside_take_dirty(index);
+        if mask != 0 {
+            self.desc_job(descjob::Job::Null { index, mask });
+        }
     }
 }
 

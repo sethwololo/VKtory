@@ -55,7 +55,7 @@ Not known (next steps, cheapest first):
 2. What it does with 0xFFFFFFFF: a loop bound, an indirect dispatch/draw count, or an address. The
    slow phase (GPU 300-470 ms) before the loss points to work that grows with the value, not one bad
    read: check indirect args the chain writes (vkback's >65,535-group dispatch spread is clamped or
-   run empty, docs/ROADMAP.md) and loops on loaded values.
+   run empty, docs/TASKS.md) and loops on loaded values.
 3. Compare with how the console bounds it (num_records of a built V#, image size for image_load) and
    the translation.
 4. Then turn the conversion back on (drop the held-back block in clear.rs and the `[clearwatch]`
@@ -67,7 +67,7 @@ Not known (next steps, cheapest first):
   with stores, of 19,106 containers); every standard run sets VKB_NO_RTBUILD=1.
 - A builder-on crash at +0x32629be (c1) did not repeat (c2 main, c4 mine): title-crash.md.
 - A store dropped on a closed directory page is silent on the GPU (translator `memory`); the counter
-  waits for ray tracing (maintainer, docs/ROADMAP.md).
+  waits for ray tracing (maintainer, docs/TASKS.md).
 - Task 5 lead: the culling programs 0452fc2d/fc5e66f8 gather (`image_gather4_l`) and never ask a
   size, so "a null view reports size 0" is not why a null view culls; zeros mean "nothing occluded"
   with reversed Z, so the t7/t8 culling likely comes from another reader. Needs a run with address-0
