@@ -625,6 +625,10 @@ impl Tape {
         direct_or_tape!(self, cb, self.f.dev.cmd_end_rendering(cb), Op::EndRendering)
     }
     pub unsafe fn cmd_push_constants(&self, cb: vk::CommandBuffer, layout: vk::PipelineLayout, stages: vk::ShaderStageFlags, offset: u32, c: &[u8]) {
+        // A zero-byte push writes nothing; Vulkan rejects size 0 (VUID-vkCmdPushConstants-size-arraylength).
+        if c.is_empty() {
+            return;
+        }
         if is_virtual(cb) {
             self.store.push_bytes(cb, c, |at, len| Op::Push { layout, stages, offset, at, len })
         } else {

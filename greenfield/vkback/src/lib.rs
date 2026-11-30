@@ -2736,7 +2736,7 @@ impl VulkanBackend {
         let merged = keep && self.same_pass() && !(self.rec.topology == 17 && !rect_gs);
         let mut colors = [vk::RenderingAttachmentInfo::default(); 8];
         let (mut ncolors, mut depth_att, mut has_stencil, mut att_layers) = (0usize, None, false, u32::MAX);
-        let mut ext = if merged { self.pass_open.as_ref().unwrap().2 } else { vk::Extent2D { width: 0, height: 0 } };
+        let mut ext = if merged { self.pass_open.as_ref().unwrap().2 } else { self.rec.viewports.first().map_or(vk::Extent2D { width: 0, height: 0 }, |v| vk::Extent2D { width: v.w.max(0.0) as u32, height: v.h.max(0.0) as u32 }) };
         if !merged {
             for t in &self.rec.targets { if !self.touched.contains(&t.resource) { self.touched.push(t.resource); } }
             if let Some(d) = self.rec.depth_target && !self.touched.contains(&d.resource) { self.touched.push(d.resource); }
