@@ -34,6 +34,98 @@ static CLOSED: AtomicBool = AtomicBool::new(false);
 /// The library's dispatcher, in ntdll's `__wine_unix_call_dispatcher` form.
 pub type Dispatcher = unsafe extern "system" fn(u64, u32, *mut c_void) -> i32;
 
+/// The renderer library (vkback-unix: umem and vkback live), loaded ([`load`]): its dispatcher and
+/// its entry table.
+#[derive(Clone, Copy)]
+pub struct Library {
+    pub dispatch: Dispatcher,
+    pub funcs: u64,
+}
+
+/// Whether we run under Wine (its ntdll exports `wine_get_version`). Decided once, at the first call.
+pub fn under_wine() -> bool {
+    static WINE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+        // SAFETY: plain lookups in ntdll, always loaded.
+        unsafe {
+            let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+            !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
+        }
+    });
+    *WINE
+}
+
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn NtQueryVirtualMemory(process: *mut c_void, at: *const c_void, class: u32, out: *mut c_void, len: usize, returned: *mut usize) -> i32;
+}
+
+#[repr(C)]
+struct UnicodeString {
+    length: u16,
+    max: u16,
+    buffer: *const u16,
+}
+
+/// Loads the renderer library, once per caller (the HLE's umem and victory-gpu's live renderer load the
+/// same one; the system hands out the same module both times). `VICTORY_UMEM_SO` names it:
+/// - under Wine, the Linux path of `libvkback_unix.so` (default `default_so`), loaded as a unix library
+///   through `NtQueryVirtualMemory(MemoryWineLoadUnixLibByName)` and called through ntdll's
+///   `__wine_unix_call_dispatcher`;
+/// - on Windows, the path of `vkback_unix.dll` (default: beside victory.exe), loaded with `LoadLibraryW`;
+///   its exported `__wine_unix_call_funcs` table is called directly ([`native_dispatch`]). Same entries,
+///   same codes (greenfield/wine/codes.rs).
+pub fn load(default_so: &str) -> Result<Library, String> {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress, LoadLibraryW};
+    let named = std::env::var("VICTORY_UMEM_SO").ok().filter(|s| !s.is_empty());
+    if under_wine() {
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let so = named.unwrap_or_else(|| default_so.to_owned());
+        // "/a/b.so" -> "\??\Z:\a\b.so"
+        let name: Vec<u16> = format!("\\??\\Z:{}", so.replace('/', "\\")).encode_utf16().collect();
+        let us = UnicodeString { length: (name.len() * 2) as u16, max: (name.len() * 2) as u16, buffer: name.as_ptr() };
+        // SAFETY: lookups in ntdll; the query fills 16 bytes.
+        unsafe {
+            let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+            let var = GetProcAddress(ntdll, c"__wine_unix_call_dispatcher".as_ptr().cast()).ok_or("ntdll has no __wine_unix_call_dispatcher")?;
+            let dispatch: u64 = *(var as *const u64);
+            let mut res = [0u64; 2];
+            let st = NtQueryVirtualMemory(GetCurrentProcess() as *mut c_void, (&raw const us).cast(), 1002, res.as_mut_ptr().cast(), 16, std::ptr::null_mut());
+            if st != 0 {
+                return Err(format!("the unix library {so} did not load (status {st:#x})"));
+            }
+            Ok(Library { dispatch: std::mem::transmute::<u64, Dispatcher>(dispatch), funcs: res[1] })
+        }
+    } else {
+        let dll = match named {
+            Some(p) => std::path::PathBuf::from(p),
+            None => std::env::current_exe().map_err(|e| format!("victory.exe's folder: {e}"))?.with_file_name("vkback_unix.dll"),
+        };
+        let wide: Vec<u16> = dll.as_os_str().to_string_lossy().encode_utf16().chain([0]).collect();
+        // SAFETY: a library of ours; its table is a static array of entries.
+        unsafe {
+            let m = LoadLibraryW(wide.as_ptr());
+            if m.is_null() {
+                return Err(format!("{} did not load: {}", dll.display(), std::io::Error::last_os_error()));
+            }
+            let funcs = GetProcAddress(m, c"__wine_unix_call_funcs".as_ptr().cast()).ok_or_else(|| format!("{} has no __wine_unix_call_funcs", dll.display()))?;
+            Ok(Library { dispatch: native_dispatch, funcs: funcs as usize as u64 })
+        }
+    }
+}
+
+/// On Windows: calls entry `op` of the table at `funcs` (what Wine's dispatcher does across the PE/unix
+/// boundary). An op past the table is refused (`STATUS_INVALID_PARAMETER`), never called.
+unsafe extern "system" fn native_dispatch(funcs: u64, op: u32, args: *mut c_void) -> i32 {
+    type Entry = extern "C" fn(*mut c_void) -> i32;
+    if op as usize >= crate::vklive::codes::LIVE_OP_COUNT {
+        return 0xC000_000D_u32 as i32;
+    }
+    // SAFETY: `funcs` is the library's table of LIVE_OP_COUNT entries ([`load`]).
+    let f = unsafe { *(funcs as *const Entry).add(op as usize) };
+    f(args)
+}
+
 /// Calls entry `op` of the unix library `funcs` through ntdll's dispatcher `f`, unless the process
 /// is ending ([`ENDING`]).
 ///
@@ -80,6 +172,28 @@ mod tests {
 
     unsafe extern "system" fn fake(_: u64, op: u32, _: *mut c_void) -> i32 {
         op as i32
+    }
+
+    /// The bridge end to end on Windows: `vkback_unix.dll` loads, and OP_HELLO through the native
+    /// dispatcher answers with this process's and this thread's ids; an op past the table is refused.
+    /// Needs `VICTORY_UMEM_SO` = the DLL's path (skips without it, and under Wine).
+    #[test]
+    fn the_native_bridge_calls_the_library() {
+        if std::env::var_os("VICTORY_UMEM_SO").is_none() || under_wine() {
+            return;
+        }
+        use crate::vklive::codes::{Call, LIVE_OP_COUNT, OP_HELLO};
+        let lib = load("").unwrap();
+        let mut c = Call::default();
+        // SAFETY: OP_HELLO takes a Call.
+        let st = unsafe { (lib.dispatch)(lib.funcs, OP_HELLO, (&raw mut c).cast()) };
+        assert_eq!((st, c.ret), (0, 0));
+        assert_eq!(c.o[0], u64::from(std::process::id()));
+        // SAFETY: plain call.
+        assert_eq!(c.o[1], u64::from(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }));
+        // SAFETY: refused before any entry is called.
+        let past = unsafe { (lib.dispatch)(lib.funcs, LIVE_OP_COUNT as u32, (&raw mut c).cast()) };
+        assert_eq!(past, 0xC000_000D_u32 as i32);
     }
 
     #[test]

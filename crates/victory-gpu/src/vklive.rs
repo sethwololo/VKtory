@@ -34,18 +34,6 @@ struct Client {
     funcs: u64,
 }
 
-#[link(name = "ntdll", kind = "raw-dylib")]
-unsafe extern "system" {
-    fn NtQueryVirtualMemory(process: *mut c_void, at: *const c_void, class: u32, out: *mut c_void, len: usize, returned: *mut usize) -> i32;
-}
-
-#[repr(C)]
-struct UnicodeString {
-    length: u16,
-    max: u16,
-    buffer: *const u16,
-}
-
 /// `VICTORY_VKBACK_FENCE_LOG=1` (standalone): every queue signal, CPU signal and fence the GPU
 /// reached is logged, to find a fence the title waits for that never moves. Owner: vkback
 /// (greenfield/main). Reason: the stalls of live4-a/-c (fixed by b4c1b1a3). Removal: once the
@@ -252,23 +240,12 @@ fn client() -> Option<&'static Client> {
 }
 
 fn load() -> Option<Client> {
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    let so = std::env::var("VICTORY_UMEM_SO").unwrap_or_else(|_| "/tmp/libvkback_unix.so".into());
-    let name: Vec<u16> = format!("\\??\\Z:{}", so.replace('/', "\\")).encode_utf16().collect();
-    let us = UnicodeString { length: (name.len() * 2) as u16, max: (name.len() * 2) as u16, buffer: name.as_ptr() };
-    // SAFETY: lookups in ntdll; the query fills 16 bytes.
-    unsafe {
-        let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
-        let var = GetProcAddress(ntdll, c"__wine_unix_call_dispatcher".as_ptr().cast())?;
-        let dispatch: u64 = *(var as *const u64);
-        let mut res = [0u64; 2];
-        let st = NtQueryVirtualMemory(GetCurrentProcess() as *mut c_void, (&raw const us).cast(), 1002, res.as_mut_ptr().cast(), 16, std::ptr::null_mut());
-        if st != 0 {
-            tracing::warn!(status = format_args!("{st:#x}"), %so, "vkback live: the unix library did not load");
-            return None;
+    match crate::unixgate::load("/tmp/libvkback_unix.so") {
+        Ok(l) => Some(Client { dispatch: l.dispatch, funcs: l.funcs }),
+        Err(e) => {
+            tracing::warn!(%e, "vkback live: the renderer library did not load");
+            None
         }
-        Some(Client { dispatch: std::mem::transmute::<u64, unsafe extern "system" fn(u64, u32, *mut c_void) -> i32>(dispatch), funcs: res[1] })
     }
 }
 

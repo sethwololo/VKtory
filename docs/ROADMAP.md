@@ -611,11 +611,19 @@ prison cell and the boat start with no loud-fail errors. Performance is mileston
 - **Start:** `scripts/`, `tools/build.sh`, `greenfield/umem/src/os.rs`, `greenfield/vkback/src/os.rs`.
 
 ### PE to renderer bridge
-- **Goal:** the same `victory.exe` runs under Wine and on Windows: at start it detects Wine (`wine_get_version`,
-  as `xmem.rs` does); on Windows it loads `vkback.dll`, which exports the same entry table, and calls it through
-  a native dispatcher.
-- **Start:** `crates/victory-gpu/src/unixgate.rs`, `vklive.rs`, `crates/victory-hle/src/modules/umem.rs`,
-  `greenfield/wine/codes.rs`, `greenfield/wine/vkback-unix`.
+- **Goal:** the same `victory.exe` runs under Wine and on Windows.
+- **Known (2026-11-30): done.**
+  - `victory_gpu::unixgate::load` is the one loader. Under Wine it loads the unix library as before. On Windows
+    it loads `vkback_unix.dll` (beside victory.exe; `VICTORY_UMEM_SO` overrides) with `LoadLibraryW` and calls
+    its exported `__wine_unix_call_funcs` through a native dispatcher, with the same entries and the same codes
+    (`greenfield/wine/codes.rs`). An op past the table is refused.
+  - `unixgate::under_wine` is the one Wine check (xmem.rs uses it).
+  - vkback-unix builds as that DLL. The first experiment's amdgpu entries answer ENOSYS there, and the
+    installed tools are looked up under `%LOCALAPPDATA%\victory\vkback` with `.exe`.
+  - Proven by `unixgate::tests::the_native_bridge_calls_the_library` (OP_HELLO through the DLL).
+  - Open: the HLE turns umem on only under Wine (`umem::enabled`). On Windows it stays on the inherited
+    native section paths until "Title memory on Windows" is done.
+- **Start:** `crates/victory-gpu/src/unixgate.rs`, `greenfield/wine/vkback-unix/src/lib.rs`.
 
 ### Title memory on Windows (umem)
 - **Goal:** title memory at the title's addresses for the CPU, and at `title address + bias` for the GPU, as on

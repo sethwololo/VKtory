@@ -65,12 +65,38 @@ fn blocks() -> std::sync::MutexGuard<'static, Option<HashMap<u64, Block>>> {
 
 extern "C" fn hello(args: *mut c_void) -> i32 {
     let c = unsafe { &mut *(args as *mut Call) };
-    c.o[0] = unsafe { libc::getpid() } as u64;
-    c.o[1] = unsafe { libc::syscall(libc::SYS_gettid) } as u64;
+    c.o[0] = vkback::os::process_id();
+    c.o[1] = vkback::os::thread_id();
     c.ret = 0;
     0
 }
 
+/// The first umem experiment's entries (an amdgpu BO by ioctl, its dma-buf mapped by hand): Linux only.
+/// Elsewhere they answer ENOSYS with the reason in `last_error`, so the table keeps codes.rs's numbering.
+#[cfg(not(unix))]
+fn linux_only(args: *mut c_void, what: &str) -> i32 {
+    let c = unsafe { &mut *(args as *mut Call) };
+    *LAST_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = format!("{what}: Linux only (amdgpu ioctl / dma-buf)");
+    c.ret = -38;
+    0
+}
+
+#[cfg(not(unix))]
+extern "C" fn create_bo(args: *mut c_void) -> i32 {
+    linux_only(args, "create_bo")
+}
+
+#[cfg(not(unix))]
+extern "C" fn map_fd(args: *mut c_void) -> i32 {
+    linux_only(args, "map_fd")
+}
+
+#[cfg(not(unix))]
+extern "C" fn close_fd(args: *mut c_void) -> i32 {
+    linux_only(args, "close_fd")
+}
+
+#[cfg(unix)]
 extern "C" fn create_bo(args: *mut c_void) -> i32 {
     let c = unsafe { &mut *(args as *mut Call) };
     unsafe {
@@ -89,6 +115,7 @@ extern "C" fn create_bo(args: *mut c_void) -> i32 {
     0
 }
 
+#[cfg(unix)]
 extern "C" fn map_fd(args: *mut c_void) -> i32 {
     let c = unsafe { &mut *(args as *mut Call) };
     unsafe {
@@ -99,6 +126,7 @@ extern "C" fn map_fd(args: *mut c_void) -> i32 {
     0
 }
 
+#[cfg(unix)]
 extern "C" fn close_fd(args: *mut c_void) -> i32 {
     let c = unsafe { &mut *(args as *mut Call) };
     c.ret = unsafe { libc::close(c.a[0] as i32) } as i64;
@@ -115,6 +143,7 @@ extern "C" fn init(args: *mut c_void) -> i32 {
     }
     // VKB_PTRACE_ANY=1: any process of this user may attach (yama ptrace_scope 1 allows only
     // ancestors), so eu-stack/gdb can sample native stacks and read memory of a running title.
+    #[cfg(unix)]
     if std::env::var_os("VKB_PTRACE_ANY").is_some() {
         unsafe { libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, 0, 0, 0) };
         // perf (`perf record -t <tid>`) needs the process dumpable: ptrace's read check.
@@ -362,7 +391,9 @@ fn renderer(rx: std::sync::mpsc::Receiver<Vec<u8>>) {
     };
     umem::set_warn_sink(Box::new(|s: &str| log_line(s)));
     vkback::hotkey::set_sink(Box::new(|s: &str| log_line(s)));
-    let dir = env_path("VKB_LIVE_DIR", "/tmp/vkback-live");
+    // (Windows: the system's temporary folder, which `/tmp` is not.)
+    let default_dir = if cfg!(unix) { std::path::PathBuf::from("/tmp/vkback-live") } else { std::env::temp_dir().join("vkback-live") };
+    let dir = env_path("VKB_LIVE_DIR", &default_dir.to_string_lossy());
     let _ = std::fs::create_dir_all(&dir);
     // The translations live in the shader store (vkback shaderdb.rs: one SQLite file per translator
     // key, `<store>/db/`), read and written there directly: the run folder holds no shader cache
@@ -377,11 +408,13 @@ fn renderer(rx: std::sync::mpsc::Receiver<Vec<u8>>) {
     let db_base = std::env::var_os("VKB_LIVE_CACHE").map(std::path::PathBuf::from).unwrap_or_else(|| store.as_deref().map_or_else(|| dir.join("shader-db"), vkback::shaderstore::db_base));
     // translate-dir (greenfield/vkback/translate, built with `diagnostics` for the loop limit) and
     // dxil-probe (greenfield/vkback/tools/probe.cpp): VKB_TRANSLATE_DIR / VKB_DXIL_PROBE, else where
-    // they are installed, ~/.local/share/victory/vkback/ (no default points into a worktree any more:
-    // cleanup 2026-11-29).
-    let installed = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share/victory/vkback")).unwrap_or_default();
-    let translate_dir: std::path::PathBuf = std::env::var_os("VKB_TRANSLATE_DIR").map(Into::into).unwrap_or_else(|| installed.join("translate-dir"));
-    let probe = env_path("VKB_DXIL_PROBE", &installed.join("dxil-probe").to_string_lossy());
+    // they are installed, `victory/vkback/` under the data folder (`vkback::os::data_home`:
+    // ~/.local/share, Windows %LOCALAPPDATA%; no default points into a worktree any more: cleanup
+    // 2026-11-29), with the platform's executable suffix.
+    let installed = vkback::os::data_home().map(|h| h.join("victory").join("vkback")).unwrap_or_default();
+    let exe = std::env::consts::EXE_SUFFIX;
+    let translate_dir: std::path::PathBuf = std::env::var_os("VKB_TRANSLATE_DIR").map(Into::into).unwrap_or_else(|| installed.join(format!("translate-dir{exe}")));
+    let probe = env_path("VKB_DXIL_PROBE", &installed.join(format!("dxil-probe{exe}")).to_string_lossy());
     // The cache is kept per translator build and per value of every switch the translator reads
     // (translate-dir --fingerprint): `shader::cache_folder`, which `vk-store warm` uses too. No
     // key, no start: any fallback name would share one database between translators.
@@ -611,9 +644,9 @@ extern "C" fn live_hotkey(args: *mut c_void) -> i32 {
 /// The PE side's note of a title present (`OP_LIVE_FRAME`, vkback frec.rs): stored, never waits.
 extern "C" fn live_frame(args: *mut c_void) -> i32 {
     let c = unsafe { &mut *(args as *mut Call) };
-    // The Linux id of the title's presenting thread (this call runs on it): frames.py reads that
-    // thread's CPU time from sched.txt.
-    let tid = unsafe { libc::gettid() } as u64;
+    // The system's id of the title's presenting thread (this call runs on it): frames.py reads that
+    // thread's CPU time from sched.txt (Linux).
+    let tid = vkback::os::thread_id();
     vkback::frec::pe_frame(c.a[0], [c.a[1], c.a[2], c.a[3], c.a[4], c.a[5], tid]);
     c.ret = 0;
     0

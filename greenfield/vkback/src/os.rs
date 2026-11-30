@@ -278,3 +278,20 @@ pub fn process_alive(pid: u32) -> bool {
         alive
     }
 }
+
+/// This process's id.
+pub fn process_id() -> u64 {
+    u64::from(std::process::id())
+}
+
+/// The calling thread's id as the system names it (Linux tid; Windows thread id).
+pub fn thread_id() -> u64 {
+    #[cfg(unix)]
+    {
+        (unsafe { libc::gettid() }) as u64
+    }
+    #[cfg(windows)]
+    {
+        u64::from(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() })
+    }
+}

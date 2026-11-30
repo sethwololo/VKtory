@@ -90,7 +90,8 @@ live on the **Linux side of the same process**: `libvkback_unix.so`, loaded as a
 `__wine_unix_call_dispatcher(handle, op, args)` (`crates/victory-gpu/src/vklive.rs`,
 `crates/victory-hle/src/modules/umem.rs`). Op codes are shared from `greenfield/wine/codes.rs`. All calls go
 through `crates/victory-gpu/src/unixgate.rs`, which also drains in-flight calls at process exit (Wine's forced
-unwind through `extern "C"` entries otherwise aborts).
+unwind through `extern "C"` entries otherwise aborts). On Windows (this fork) the same crate builds as
+`vkback_unix.dll`, and `unixgate::load` calls its table directly; `unixgate::under_wine` tells the two apart.
 
 **GPU commands.** `crates/victory-gpu` implements the title's D3D12.X objects and command lists, but no longer
 drives host D3D12: it records the title's command stream and hands it to vkback (`greenfield/vkback`, `live*`).
