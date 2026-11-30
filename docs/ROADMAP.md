@@ -628,27 +628,31 @@ prison cell and the boat start with no loud-fail errors. Performance is mileston
 ### Title memory on Windows (umem)
 - **Goal:** title memory at the title's addresses for the CPU, and at `title address + bias` for the GPU, as on
   Linux.
-- **Known:** the model, proven by winmem-probe (`export-views`, `sparse-any`, `window`):
-  - Each umem chunk is Vulkan memory of its kind's type (Vram: device-local + host-visible through resizable
-    BAR; GttCached: host cached; GttWriteCombined: host coherent), exported as an `OPAQUE_WIN32` handle (the
-    dma-buf fd's counterpart).
-  - Windows maps it at the title address with `MapViewOfFile3`, replacing a placeholder (mmap `MAP_FIXED`'s
-    counterpart). The HLE hands umem placeholders, not committed memory; unview gives the placeholder back
-    (`MEM_PRESERVE_PLACEHOLDER`).
-  - The GPU sees it bound into sparse windows, as on Linux: two 64 GiB windows back to back at bias
-    0x40_0000_0000 hold the title window. The windows offer only device-local memory, but the driver binds
-    CPU-visible memory and the GPU reads and writes it there (out of spec).
-  - At start, umem checks both out-of-spec behaviours (CPU-visible memory in a window, a descriptor across the
-    seam of the two windows) and stops loudly if the driver behaves otherwise.
-  - The seam in code: OS primitives in `umem/src/os/{unix,windows}.rs` (handle, map, unmap, protect, the
-    external-memory extensions). Chunks, pools, lookup, binds and the device stay shared.
-  - Binds cost 24-34 us each batched (RADV ~16 us). Not measured: the per-submission cost of many allocations
-    under WDDM.
-  - *Superseded 2026-11-30:* the identity model without sparse (re-import at capture addresses) breaks because
-    the driver places its own mappings among title addresses.
-- **Start:** `greenfield/README.md`, `greenfield/umem/src/lib.rs`, `mapping.rs`, `binds.rs`;
-  `crates/victory-hle/src/modules/xmem.rs`, `umem.rs`; `greenfield/tools/winmem-probe/src/main.rs`
-  (`probe_sparse_any`, `probe_window`).
+- **Known (2026-11-30): built and tested on the card, not yet in the game.**
+  - umem (`os_windows.rs`): each chunk is Vulkan memory exported as `OPAQUE_WIN32`. Windows maps it as one view
+    per 64 KiB title page, a grid of placeholders: no title operation ever cuts a view, so nothing can fault in
+    a gap while a range is remapped. Below 64 KiB is a loud error.
+  - The GPU side: binds into sparse windows as on Linux, with the CPU-visible memory bound out of spec. Bias
+    0x40_0000_0000, windows of 64 GiB; the title window is windows 0 and 1, made first.
+  - `selftest.rs` checks at start that the windows are at the bias and back to back, and that CPU-visible
+    memory bound into a window reads back on the GPU.
+  - HLE (`hostmem.rs`, only on Windows itself; Wine unchanged): umem is on there too, and every reservation is
+    committed whole as under Wine.
+    - A reservation is a placeholder first; umem maps its grid in. What umem does not take becomes in place,
+      with commit and write watch, what was asked.
+    - Pool views go straight into their placeholders, and the pool's window is a placeholder at 2^39.
+    - A release frees every placeholder of the grid.
+    - The title's `VirtualProtect` and `VirtualAlloc(MEM_COMMIT)` over umem's memory go page by grid page (one
+      call across two views fails on Windows).
+  - Tests on the RTX 4090: umem gpu 12, sparse_mode 14, lib 15; victory-hle 167, including
+    `umem_backs_gpu_allocations` run alone against the DLL (`UMEM_TEST_SO`).
+  - Open:
+    - the game itself;
+    - the per-submission cost of many allocations under WDDM, and the bind rate in the stream-in
+      (5-15k views a second, 24-34 us a bind here);
+    - the title's `VirtualQuery` sees one region per 64 KiB view.
+- **Start:** `greenfield/umem/src/os_windows.rs`, `selftest.rs`; `crates/victory-hle/src/modules/hostmem.rs`,
+  `xmem.rs`, `umem.rs`.
 
 ### Title memory by address in shaders (the title window)
 - **Goal:** the translated shaders' by-address reads (`TITLE_ADDRESS_BITS`, vkback `flatviews.rs`) on Windows.

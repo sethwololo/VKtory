@@ -129,6 +129,10 @@ pub extern "system" fn XMemVirtualAlloc(
     if placeholder {
         kind |= MEM_RESERVE | MEM_RESERVE_PLACEHOLDER;
     }
+    // Windows itself: a commit inside memory umem backs is its protection only (hostmem.rs).
+    if !base.is_null() && let Some(r) = super::hostmem::commit_in_backed(base as usize, size, kind, protect) {
+        return r;
+    }
     let mut parameter = MEM_EXTENDED_PARAMETER::default();
     parameter.Anonymous1._bitfield = MemExtendedParameterAddressRequirements as u64;
     parameter.Anonymous2.Pointer = (&raw mut requirements).cast();
@@ -151,15 +155,19 @@ pub extern "system" fn XMemVirtualAlloc(
         kind |= MEM_COMMIT;
         protect = PAGE_READWRITE;
     }
+    // Windows itself: a reservation umem is to back is a placeholder first, umem maps its views into it,
+    // and what umem does not take becomes in place what was asked (hostmem.rs). Under Wine: as asked.
+    let grid = constrained && !placeholder && super::hostmem::native();
+    let (call_kind, call_protect) = if grid { (MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS) } else { (kind, protect) };
     // SAFETY: the title's own arguments, cleaned of console bits; the
     // parameter points at `requirements`, which outlives the call.
-    let at = unsafe {
+    let mut at = unsafe {
         VirtualAlloc2(
             GetCurrentProcess(),
             base,
             size,
-            kind,
-            protect,
+            call_kind,
+            call_protect,
             if constrained {
                 &mut parameter
             } else {
@@ -168,6 +176,14 @@ pub extern "system" fn XMemVirtualAlloc(
             constrained.into(),
         )
     };
+    if grid && !at.is_null() {
+        let took = kind & MEM_COMMIT != 0 && super::umem::commit_range(asked, protect, false, at as usize, size);
+        if !took && !super::hostmem::replace_placeholder(at as usize, size, kind & (MEM_COMMIT | MEM_WRITE_WATCH), protect) {
+            // SAFETY: our own placeholder, given back.
+            unsafe { VirtualFree(at, 0, MEM_RELEASE) };
+            at = std::ptr::null_mut();
+        }
+    }
     if let Some(class) = given {
         super::memoutside::base_given(if at.is_null() { 4 } else { class }, size, kind & MEM_COMMIT != 0);
     }
@@ -196,7 +212,7 @@ pub extern "system" fn XMemVirtualAlloc(
     }
     // `VICTORY_UMEM=1`: a buffer object of GPU memory under what Wine committed (every
     // reservation is committed whole then, `commit_whole`).
-    if !at.is_null() && !placeholder && constrained && kind & MEM_COMMIT != 0 {
+    if !grid && !at.is_null() && !placeholder && constrained && kind & MEM_COMMIT != 0 {
         super::umem::commit_range(asked, protect, false, at as usize, size);
     }
     if whole && !at.is_null() {
@@ -242,7 +258,9 @@ pub extern "system" fn XMemVirtualAlloc(
 /// read-write still change it (and split the host mapping: such memory is
 /// not put in place).
 fn commit_whole() -> bool {
-    static ON: LazyLock<bool> = LazyLock::new(|| on_wine() && (super::umem::enabled() || std::env::var("VICTORY_INPLACE_COMMIT").is_ok_and(|v| v.trim() == "1")));
+    static ON: LazyLock<bool> = LazyLock::new(|| {
+        super::hostmem::native() || on_wine() && (super::umem::enabled() || std::env::var("VICTORY_INPLACE_COMMIT").is_ok_and(|v| v.trim() == "1"))
+    });
     *ON
 }
 
@@ -2242,6 +2260,18 @@ fn show_pool(base: usize, len: usize, offset: u64) -> bool {
         victory_gpu::title_gpu_only_mapped(base, len, true);
         return true;
     }
+    if super::hostmem::native() {
+        // Windows itself: umem maps its 64 KiB views straight into the placeholder (no private commit to
+        // cover: Windows replaces only placeholders), read-write at once.
+        super::viewspace::shown(base, len, offset);
+        if !super::umem::pool_show(offset, len, base) {
+            tracing::warn!(address = format_args!("{base:#x}"), len, "pool pages not shown");
+            super::umem::pool_hide(base, len);
+            return false;
+        }
+        victory_gpu::title_umem_mapped(base, len, true);
+        return true;
+    }
     // SAFETY: splits the placeholder around the range (failing harmlessly
     // when the range is the whole placeholder), then replaces it; both act
     // only on placeholders.
@@ -2297,6 +2327,10 @@ fn hide(at: usize, len: usize, pool: bool) -> bool {
         victory_gpu::title_umem_mapped(at, len, false);
         super::viewspace::hidden(at, len);
         super::umem::pool_hide(at, len);
+        if super::hostmem::native() {
+            // (umem's views leave placeholders behind themselves: nothing of ours to free.)
+            return true;
+        }
         // SAFETY: a commit of ours over a placeholder; it becomes one again.
         return unsafe { VirtualFree(at as *mut c_void, len, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) } != 0;
     }
@@ -2573,6 +2607,11 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
             if kind & MEM_RELEASE != 0 {
                 whole.remove(&base);
                 super::umem::free_range(base, 0, true);
+                if super::hostmem::native() {
+                    drop(whole);
+                    victory_gpu::title_memory_freed(address as usize, size);
+                    return super::hostmem::release_placeholders(base, bytes).into();
+                }
             } else {
                 let end = if size == 0 { base + bytes } else { at.saturating_add(size).min(base + bytes) };
                 drop(whole);
@@ -2588,7 +2627,13 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
             // A reservation umem backs from its commit at once (`XMemVirtualAlloc` with
             // MEM_COMMIT, e.g. `XMemAllocDefault`'s GPU memory types) gives its buffer object back;
             // nothing for other addresses (`free_range` looks up blocks by their start).
-            super::umem::free_range(address as usize, 0, true);
+            let gone = super::umem::free_range(address as usize, 0, true);
+            if let Some(len) = gone
+                && super::hostmem::native()
+            {
+                victory_gpu::title_memory_freed(address as usize, size);
+                return super::hostmem::release_placeholders(address as usize, len).into();
+            }
         }
         victory_gpu::title_memory_freed(address as usize, size);
     }
@@ -2602,6 +2647,8 @@ pub(crate) fn module() -> HleModule {
         dlls: &["xmem.dll", "kernel32.dll", "kernelbase.dll", "api-ms-win-core-memory-*"],
         exports: vec![
             crate::HleExport { name: "VirtualFree", address: title_virtual_free as *const () as usize },
+            crate::HleExport { name: "VirtualProtect", address: super::hostmem::title_virtual_protect as *const () as usize },
+            crate::HleExport { name: "VirtualAlloc", address: super::hostmem::title_virtual_alloc as *const () as usize },
             hle_export!(XMemAlloc),
             hle_export!(XMemFree),
             hle_export!(XMemAllocDefault),
@@ -2690,13 +2737,19 @@ mod tests {
         unsafe {
             std::env::set_var("VICTORY_UMEM_SO", so);
         }
-        if !on_wine() {
-            return;
-        }
+        // (Under Wine, and on Windows itself since the port: there umem's 64 KiB views sit in placeholders,
+        // hostmem.rs.)
         let mut taken = Vec::new();
         for (attr, backed) in [(0x2004u32, true), (0x2404, true), (0x801, true), (0x4, false)] {
             let p = XMemVirtualAlloc(std::ptr::null_mut(), 2 * MIB, MEM_RESERVE, GRAPHICS, attr);
             assert!(!p.is_null());
+            if !crate::modules::umem::loaded() {
+                // Another test reached umem before VICTORY_UMEM_SO was set (the library is loaded once):
+                // this test needs a run of its own (`cargo test ... umem_backs_gpu_allocations`).
+                eprintln!("umem_backs_gpu_allocations: skipped, umem was set up without UMEM_TEST_SO; run it alone");
+                assert_eq!(title_virtual_free(p, 0, MEM_RELEASE), 1);
+                return;
+            }
             // SAFETY: committed read-write by commit_whole, whatever the console protection.
             unsafe {
                 p.cast::<u32>().write_volatile(0x1234_5678);
@@ -2708,8 +2761,24 @@ mod tests {
         }
         let counts: Vec<u64> = taken.iter().map(|t| t.2).collect();
         assert_eq!(counts, [1, 2, 3, 3], "three GPU allocations were taken, the CPU-only one not");
+        // The title's VirtualProtect over a whole allocation (32 of umem's 64 KiB views on Windows), and back.
+        for (p, _, _) in &taken {
+            let mut old = 0;
+            assert_eq!(super::super::hostmem::title_virtual_protect(*p, 2 * MIB, windows_sys::Win32::System::Memory::PAGE_READONLY, &mut old), 1);
+            // SAFETY: read-only now, still mapped.
+            assert_eq!(unsafe { p.cast::<u32>().read_volatile() }, 0x1234_5678);
+            assert_eq!(super::super::hostmem::title_virtual_protect(*p, 2 * MIB, PAGE_READWRITE, &mut old), 1);
+            // (write-combined memory keeps its PAGE_WRITECOMBINE modifier: the base protection is what changed)
+            assert_eq!(old & 0xff, windows_sys::Win32::System::Memory::PAGE_READONLY);
+        }
         for (p, _, _) in &taken {
             assert_eq!(title_virtual_free(*p, 0, MEM_RELEASE), 1);
+            // The whole reservation is gone (on Windows every placeholder of the grid).
+            let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: a query of our own address space.
+            unsafe { windows_sys::Win32::System::Memory::VirtualQuery(*p, &mut m, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) };
+            assert_eq!(m.State, windows_sys::Win32::System::Memory::MEM_FREE, "{p:?} still reserved");
+            assert!(m.RegionSize >= 2 * MIB, "{p:?}: only {:#x} free", m.RegionSize);
         }
         assert_eq!(crate::modules::umem::totals().0, 0);
     }

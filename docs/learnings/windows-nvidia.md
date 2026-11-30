@@ -46,6 +46,24 @@ Every number below comes from this machine. Probes: `greenfield/tools/winmem-pro
 - `cargo build -p victory` without `--features diagnostics` does not compile (`victory-gpu`
   `descriptor/sync.rs`: module `sent` not declared). Build with the feature, as `tools/build.sh` does.
 
+## umem and the HLE on Windows, on the card (2026-11-30) - *Solid* (tests; not the game yet)
+
+- umem's own GPU tests pass on Windows with the 64 KiB view grid and the two title windows: `gpu` 12,
+  `sparse_mode` 14 (1 ignored probe), lib 15. Three tests use a GRAIN (64 KiB on Windows) instead of literal
+  4 KiB pieces, and the 4 KiB hole inside a 64 KiB view stays Linux-only.
+- victory-hle's `umem_backs_gpu_allocations` against `vkback_unix.dll`: three GPU-attribute reservations go
+  through umem (placeholder, grid views, CPU read and write); the CPU-only one (0x4) is refused by umem and
+  becomes ordinary memory in place. The title's `VirtualProtect` over a whole 2 MiB allocation (32 views)
+  works page by page, and a release leaves the whole range free.
+- **Write-combined views keep `PAGE_WRITECOMBINE`:** `VirtualProtect` on a view of write-combined memory (VRAM
+  through resizable BAR, write-combined RAM) returns an old protection of `0x402` (`PAGE_READONLY |
+  PAGE_WRITECOMBINE`). The caching modifier comes with the exported memory, and the title's protection changes
+  only the base bits.
+- `MEM_REPLACE_PLACEHOLDER` with `MEM_COMMIT | MEM_WRITE_WATCH` works on Windows 11 in one call, and
+  `GetWriteWatch` sees writes to the result: the fallback for memory umem does not take, without a gap.
+- The test needs a run of its own: the library is loaded once, so in the whole suite another test reaches umem
+  first; it then says so and stops (`umem::loaded`).
+
 ## Device capabilities (vulkaninfo, 2026-11-30) - *Solid*
 
 What umem and vkback depend on, against what the RX 9070 XT / RADV reference offers:

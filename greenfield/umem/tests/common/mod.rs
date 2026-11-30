@@ -29,9 +29,18 @@ pub fn small_cfg() -> Config {
 
 /// A fresh 64 GiB-aligned reserved window of `len` bytes at a fixed address.
 pub fn window(len: u64) -> usize {
-    let n = NEXT.fetch_add(1, Ordering::SeqCst);
-    let at = 0x2000_0000_0000usize + n * 0x10_0000_0000 + (std::process::id() as usize % 64) * 0x1000_0000_0000 / 64;
-    reserve(Some(at), len).expect("reserve window")
+    // Windows: what umem binds must lie where the windows can be (bias + address under 1 TiB on NVIDIA,
+    // umem `BIAS_REQUEST`): the title-like range serves every test there.
+    #[cfg(windows)]
+    {
+        window_low(len)
+    }
+    #[cfg(unix)]
+    {
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let at = 0x2000_0000_0000usize + n * 0x10_0000_0000 + (std::process::id() as usize % 64) * 0x1000_0000_0000 / 64;
+        reserve(Some(at), len).expect("reserve window")
+    }
 }
 
 impl Harness {
@@ -84,8 +93,10 @@ impl Drop for Harness {
 pub unsafe fn rd(a: usize) -> u32 { std::ptr::read_volatile(a as *const u32) }
 pub unsafe fn wr(a: usize, v: u32) { std::ptr::write_volatile(a as *mut u32, v) }
 
-/// Is the first byte at `a` readable (without faulting)? Uses write(2) to a pipe.
+/// Is the first byte at `a` readable (without faulting)? Linux: write(2) to a pipe; Windows:
+/// ReadProcessMemory of this process.
 pub fn readable(a: usize) -> bool {
+    #[cfg(unix)]
     unsafe {
         let mut fds = [0i32; 2];
         libc::pipe(fds.as_mut_ptr());
@@ -94,12 +105,24 @@ pub fn readable(a: usize) -> bool {
         libc::close(fds[1]);
         r == 1
     }
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut b = 0u8;
+        let mut got = 0usize;
+        ReadProcessMemory(GetCurrentProcess(), a as *const _, (&raw mut b).cast(), 1, &mut got) != 0 && got == 1
+    }
 }
 
 /// Like `window`, but below 2^40 (title-like addresses for the sparse-window mode).
 pub fn window_low(len: u64) -> usize {
     let n = NEXT.fetch_add(1, Ordering::SeqCst);
+    #[cfg(unix)]
     let mut at = 0x10_0000_0000usize + (n % 32) * 0x4_0000_0000 + (std::process::id() as usize % 16) * 0x40_0000_0000;
+    // Windows: 64-128 GiB, inside the title window (2^37; umem `BIAS_REQUEST` keeps bias + address under 1 TiB).
+    #[cfg(windows)]
+    let mut at = 0x10_0000_0000usize + (n % 16) * 0x1_0000_0000;
     loop {
         if let Ok(a) = reserve(Some(at), len) { return a; }
         at += 0x1_0000_0000;

@@ -14,10 +14,6 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
-/// `VirtualFree` flag that merges adjacent placeholders (winnt.h `MEM_COALESCE_PLACEHOLDERS`; not in
-/// windows-sys 0.61).
-const MEM_COALESCE_PLACEHOLDERS: u32 = 0x1;
-
 /// A chunk's exported memory: an NT handle (a section Windows can map).
 pub(crate) type Handle = isize;
 
@@ -78,21 +74,19 @@ fn allocation_at(a: usize) -> Option<(usize, usize, MEMORY_BASIC_INFORMATION)> {
     Some((if first.State == MEM_FREE { first.BaseAddress as usize } else { base }, end, first))
 }
 
-/// Makes `[at, end)` exactly one placeholder: views wholly inside it are unmapped (their placeholders kept),
-/// placeholders reaching past it are split, several are coalesced. Errors on anything else there: free
-/// address space, committed private memory, or a view only partly inside (Windows cannot unmap part of a
-/// view; umem must not ask for that).
-unsafe fn make_placeholder(at: usize, end: usize) -> Result<()> {
-    let mut a = at;
-    let mut pieces = 0;
-    while a < end {
-        let Some((base, top, m)) = allocation_at(a) else { return Err(os_err()) };
+/// Makes the 64 KiB page at `p` exactly one placeholder of its own (the grid, module doc): a grid view
+/// there is unmapped (its placeholder kept), a bigger placeholder is split. Errors on anything else: free
+/// address space, committed private memory, or a view that is not one grid page (not umem's).
+unsafe fn grid_placeholder(p: usize) -> Result<()> {
+    let g = MAP_GRANULE as usize;
+    loop {
+        let Some((base, top, m)) = allocation_at(p) else { return Err(os_err()) };
         if m.State == MEM_FREE {
             return Err(Error::Invalid("windows: title range has no placeholder (free address space)"));
         }
         if m.Type == MEM_MAPPED {
-            if base < at || top > end {
-                return Err(Error::Invalid("windows: a view reaches past the range to replace (only whole views can go)"));
+            if base != p || top != p + g {
+                return Err(Error::Invalid("windows: a view that is not one 64 KiB grid page lies there (not umem's)"));
             }
             if unsafe { UnmapViewOfFile2(GetCurrentProcess(), MEMORY_MAPPED_VIEW_ADDRESS { Value: base as *mut c_void }, MEM_PRESERVE_PLACEHOLDER) } == 0 {
                 return Err(os_err());
@@ -102,41 +96,43 @@ unsafe fn make_placeholder(at: usize, end: usize) -> Result<()> {
         if m.State == MEM_COMMIT {
             return Err(Error::Invalid("windows: title range is committed memory, not a placeholder"));
         }
-        debug_assert_eq!(m.State, MEM_RESERVE);
-        if base < a {
-            // split off what lies before `at`
-            if unsafe { VirtualFree(a as *mut c_void, top.min(end).max(a + 1) - a, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) } == 0 {
-                return Err(os_err());
-            }
-            continue;
+        if base == p && top == p + g {
+            return Ok(());
         }
-        if top > end {
-            if unsafe { VirtualFree(base as *mut c_void, end - base, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) } == 0 {
-                return Err(os_err());
-            }
-            continue;
+        // Split the page off its placeholder (into up to three).
+        if unsafe { VirtualFree(p as *mut c_void, g, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) } == 0 {
+            return Err(os_err());
         }
-        pieces += 1;
-        a = top;
     }
-    if pieces > 1 && unsafe { VirtualFree(at as *mut c_void, end - at, MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS) } == 0 {
-        return Err(os_err());
-    }
-    Ok(())
 }
 
-/// Maps `len` bytes of `h` from `off` at exactly `at`, replacing the placeholder (or whole views) there.
+/// Maps `len` bytes of `h` from `off` at exactly `at`, replacing what is there, as one view per 64 KiB page
+/// (the grid: Windows unmaps whole views only, and no title operation then cuts a view; the title's own page
+/// is 64 KiB, learnings windows-nvidia.md). The GPU side is unaffected: one bind per mapping.
 pub(crate) unsafe fn map_shared(h: Handle, off: u64, len: u64, at: usize, prot: Prot) -> Result<()> {
     let _t = crate::span!("sys MapViewOfFile3");
     if off_granule(at as u64) || off_granule(off) || off_granule(len) {
         return Err(Error::Invalid("windows: views map at 64 KiB granularity (address, offset and length)"));
     }
-    unsafe { make_placeholder(at, at + len as usize)? };
-    let v = unsafe {
-        MapViewOfFile3(h as HANDLE, GetCurrentProcess(), at as *const c_void, off, len as usize, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, std::ptr::null_mut(), 0)
-    };
-    if v.Value as usize != at {
-        return Err(os_err());
+    let g = MAP_GRANULE as usize;
+    let mut done = 0usize;
+    let res = (|| {
+        while done < len as usize {
+            let p = at + done;
+            unsafe { grid_placeholder(p)? };
+            let v = unsafe {
+                MapViewOfFile3(h as HANDLE, GetCurrentProcess(), p as *const c_void, off + done as u64, g, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, std::ptr::null_mut(), 0)
+            };
+            if v.Value as usize != p {
+                return Err(os_err());
+            }
+            done += g;
+        }
+        Ok(())
+    })();
+    if let Err(e) = res {
+        unsafe { map_none(at, done as u64) };
+        return Err(e);
     }
     if prot != Prot::ReadWrite {
         unsafe { protect(at, len as usize, prot)? };
@@ -144,30 +140,39 @@ pub(crate) unsafe fn map_shared(h: Handle, off: u64, len: u64, at: usize, prot: 
     Ok(())
 }
 
-/// Unmaps the views wholly inside `[at, at + len)`, keeping their placeholders (an inaccessible
-/// reservation). A view reaching past the range stays mapped and is reported: Windows cannot unmap part
-/// of a view.
+/// Unmaps the grid views in `[at, at + len)`, keeping their placeholders (an inaccessible reservation).
+/// Anything else mapped there (not umem's) stays and is reported.
 pub(crate) unsafe fn map_none(at: usize, len: u64) {
     let _t = crate::span!("sys map_none");
-    let end = at + len as usize;
-    let mut a = at;
-    while a < end {
-        let Some((base, top, m)) = allocation_at(a) else { return };
-        if m.Type == MEM_MAPPED {
-            if base < at || top > end {
-                crate::warn(&format!("umem: map_none [{at:#x}, {end:#x}) over part of the view [{base:#x}, {top:#x}): left mapped (Windows unmaps whole views only)"));
-            } else {
-                unsafe { UnmapViewOfFile2(GetCurrentProcess(), MEMORY_MAPPED_VIEW_ADDRESS { Value: base as *mut c_void }, MEM_PRESERVE_PLACEHOLDER) };
+    let g = MAP_GRANULE as usize;
+    let mut p = at - at % g;
+    while p < at + len as usize {
+        if let Some(m) = query(p) {
+            if m.Type == MEM_MAPPED {
+                let base = m.AllocationBase as usize;
+                if base == p && allocation_at(p).is_some_and(|(_, top, _)| top == p + g) {
+                    unsafe { UnmapViewOfFile2(GetCurrentProcess(), MEMORY_MAPPED_VIEW_ADDRESS { Value: base as *mut c_void }, MEM_PRESERVE_PLACEHOLDER) };
+                } else {
+                    crate::warn(&format!("umem: map_none at {p:#x}: a view that is not one grid page, left mapped"));
+                }
             }
         }
-        a = top.max(a + 1);
+        p += g;
     }
 }
 
+/// Changes the protection of `[at, at + len)`, page by grid page (VirtualProtect stays inside one view).
 pub(crate) unsafe fn protect(at: usize, len: usize, prot: Prot) -> Result<()> {
-    let mut old = 0;
-    if unsafe { VirtualProtect(at as *const c_void, len, bits(prot), &mut old) } == 0 {
-        return Err(os_err());
+    let g = MAP_GRANULE as usize;
+    let end = at + len;
+    let mut a = at;
+    while a < end {
+        let next = (a - a % g + g).min(end);
+        let mut old = 0;
+        if unsafe { VirtualProtect(a as *const c_void, next - a, bits(prot), &mut old) } == 0 {
+            return Err(os_err());
+        }
+        a = next;
     }
     Ok(())
 }

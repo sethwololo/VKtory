@@ -19,8 +19,14 @@ fn the_title_window_holds_every_title_address_at_its_own_offset() {
     let w = (0x18_0000_0000usize..1 << TITLE_ADDRESS_BITS).step_by(0x1000_0000).find_map(|a| reserve(Some(a), 64 * MIB).ok()).unwrap();
     let a = h.mem.commit(Kind::GttCached, w, 4 * MIB).unwrap();
     let l = h.mem.locate(w + 4096).unwrap();
-    assert_eq!(l.buffer, buffer, "a mapping below the window's end lands in the title window");
-    assert_eq!(l.offset, w as u64 + 4096);
+    // Linux: one window from title address 0. Windows: two of 64 GiB back to back (umem `WIN_SHIFT`), so a
+    // mapping in the upper half lands in the second buffer; what shaders rely on, the device address, is
+    // the same on both.
+    #[cfg(unix)]
+    {
+        assert_eq!(l.buffer, buffer, "a mapping below the window's end lands in the title window");
+        assert_eq!(l.offset, w as u64 + 4096);
+    }
     assert_eq!(l.device_address, da + w as u64 + 4096);
     assert_eq!(h.mem.device_bias(), da);
     h.mem.decommit(&a).unwrap();

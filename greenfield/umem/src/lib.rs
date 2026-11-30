@@ -19,6 +19,8 @@ mod mapping;
 pub mod loud;
 pub mod timeline;
 pub mod os;
+#[cfg(windows)]
+mod selftest;
 
 use ash::vk;
 use freelist::FreeList;
@@ -87,17 +89,24 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Prot { None, Read, ReadWrite }
 
-/// Title addresses the GPU reaches lie below `1 << TITLE_ADDRESS_BITS`: one sparse window (the title
-/// window, window 0) holds them all at device address `bias + title address`, which shaders reach
-/// through views of it (`victory_shader::emit::TITLE_ADDRESS_BITS`; vkback's tests check that the two
-/// agree). A window is that big: `WIN_SHIFT`.
+/// Title addresses the GPU reaches lie below `1 << TITLE_ADDRESS_BITS`: the title window holds them all at
+/// device address `bias + title address`, which shaders reach through views of it
+/// (`victory_shader::emit::TITLE_ADDRESS_BITS`; vkback's tests check that the two agree). On Linux it is one
+/// sparse window (window 0, `WIN_SHIFT`); on Windows (NVIDIA refuses a sparse buffer of 2^37 bytes) windows
+/// 0 and 1, back to back.
 pub const TITLE_ADDRESS_BITS: u32 = 37;
 /// The device address umem asks for title address 0 (capture replay): every title mapping is bound into
 /// sparse windows at `title address + bias` (see [`Memory::device_bias`]; RADV ORs its PRT bit in, so the
 /// bias it gives is 0xffff_e000_0000_0000, flatva.md). Needs sparse binding and
 /// bufferDeviceAddressCaptureReplay. The only mode since flatimpl (the per-chunk mode without windows,
 /// which the HLE never chose, is gone); the value the sparse runs vk40-vk51 used.
+#[cfg(unix)]
 pub const BIAS_REQUEST: u64 = 0xffff_a000_0000_0000;
+/// On Windows (NVIDIA 621.40): capture addresses from 2^40 on are refused, and the driver's own replayable
+/// allocations start at 0xe0_0000_0000. Title windows at 256-384 GiB, the HLE's pool window (victory-hle
+/// umem.rs `reserve_window`, CPU 2^39 there) at 768-832 GiB (winmem-probe `capture`, `window`).
+#[cfg(windows)]
+pub const BIAS_REQUEST: u64 = 0x40_0000_0000;
 
 pub type LogFn = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -287,7 +296,12 @@ unsafe fn content_hash(p: *const u8, len: usize) -> u64 {
 struct Window { buffer: vk::Buffer, da: u64 }
 
 /// One window is the title window ([`TITLE_ADDRESS_BITS`]); the HLE's pool window (`host_range`) is another.
+#[cfg(unix)]
 const WIN_SHIFT: u32 = TITLE_ADDRESS_BITS;
+/// (NVIDIA accepts sparse buffers up to at least 96 GiB, refuses 128: windows of 64 GiB, two of them hold the
+/// title window.)
+#[cfg(windows)]
+const WIN_SHIFT: u32 = TITLE_ADDRESS_BITS - 1;
 const WIN_SIZE: u64 = 1 << WIN_SHIFT;
 
 struct State {
@@ -600,11 +614,16 @@ impl Memory {
             let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut p11);
             instance.get_physical_device_properties2(pdev, &mut p2);
             let max_bo = cfg.max_bo.min(p11.max_memory_allocation_size) / PAGE * PAGE;
-            Ok(Memory {
+            let m = Memory {
                 cfg, _entry: entry, instance, pdev, device, exporter, queue_family: qf, has_budget, capture_replay, sparse_queue, order, device_bias: 0.into(),
                 types, heaps, max_bo, lookup: Lookup::new(), state: Mutex::new(State::new()), idle: Condvar::new(),
                 held: Default::default(), used: Default::default(),
-            })
+            };
+            // Windows: the title windows first (the driver places its own mappings anywhere not held) and the
+            // check of the out-of-spec behaviours umem relies on there (selftest.rs).
+            #[cfg(windows)]
+            m.self_test()?;
+            Ok(m)
         }
     }
 
@@ -1063,19 +1082,25 @@ impl Memory {
         }
     }
 
-    /// The title window: the sparse buffer that holds every title address below `1 <<
-    /// TITLE_ADDRESS_BITS` from byte 0 on, and its device address (`bias + 0`). Made at the first call
-    /// (None when it cannot be made). The window never moves, so views
-    /// of it are written once (vkback's views over title memory).
+    /// The title window: the sparse windows that hold every title address below `1 <<
+    /// TITLE_ADDRESS_BITS` from byte 0 on (one on Linux, two back to back on Windows), and the first one's
+    /// buffer and device address (`bias + 0`). Made at the first call (None when one cannot be made). The
+    /// windows never move, so views of them are written once (vkback's views over title memory, by address).
     pub fn title_window(&self) -> Option<(vk::Buffer, u64)> {
         let mut st = self.lock_state();
-        match self.window(&mut st, 0) {
-            Ok(w) => Some((w.buffer, w.da)),
-            Err(e) => {
-                self.log(&format!("umem: ERROR the title window was not made: {e}"));
-                None
+        let mut first = None;
+        for idx in 0..(1u64 << TITLE_ADDRESS_BITS) / WIN_SIZE {
+            match self.window(&mut st, idx) {
+                Ok(w) => {
+                    first.get_or_insert((w.buffer, w.da));
+                }
+                Err(e) => {
+                    self.log(&format!("umem: ERROR title window {idx} was not made: {e}"));
+                    return None;
+                }
             }
         }
+        first
     }
 
     /// Translate a CPU address inside a block or view to where the GPU sees

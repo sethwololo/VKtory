@@ -80,11 +80,11 @@ fn mine() -> MutexGuard<'static, BTreeMap<usize, Mine>> {
     M.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whether title GPU memory is umem's: always under Wine (vkback renders from it; `VICTORY_UMEM=1`
-/// was set by every run and removed, cleanup 2026-11-29).
+/// Whether title GPU memory is umem's: always (vkback renders from it; `VICTORY_UMEM=1` was set by every
+/// run and removed, cleanup 2026-11-29). Under Wine since then, on Windows itself since the port
+/// (hostmem.rs: placeholders and umem's view grid).
 pub(crate) fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(super::xmem::on_wine)
+    true
 }
 
 
@@ -311,6 +311,12 @@ pub(crate) fn remap_failed(at: usize, len: usize) {
     call(c, OP_UNVIEW, &[at as u64, len as u64, 1]);
 }
 
+/// Whether the renderer library was loaded (umem calls go somewhere). Tests.
+#[cfg(test)]
+pub(crate) fn loaded() -> bool {
+    matches!(CLIENT.get(), Some(Some(_)))
+}
+
 /// Whether `at` lies in a block umem committed for the title (`commit_range`): the GPU sees it.
 pub(crate) fn backs(at: usize) -> bool {
     mine().range(..=at).next_back().is_some_and(|(&s, b)| at < s + b.len)
@@ -331,8 +337,9 @@ pub(crate) fn commit_upload(at: usize, len: usize) -> bool {
     commit_range(GPU_CACHED, READWRITE, true, at, len)
 }
 
-pub(crate) fn free_range(at: usize, len: usize, release: bool) {
-    let Some(Some(c)) = CLIENT.get() else { return };
+/// Returns, for a release, the length of the block umem gave back (None: umem had none there).
+pub(crate) fn free_range(at: usize, len: usize, release: bool) -> Option<usize> {
+    let Some(Some(c)) = CLIENT.get() else { return None };
     let mut m = mine();
     if release {
         if let Some(b) = m.remove(&at) {
@@ -347,8 +354,9 @@ pub(crate) fn free_range(at: usize, len: usize, release: bool) {
             }
             BLOCKS[b.kind].fetch_sub(1, Ordering::Relaxed);
             BYTES[b.kind].fetch_sub(b.len as u64, Ordering::Relaxed);
+            return Some(b.len);
         }
-        return;
+        return None;
     }
     // A decommit inside a block: the mapping of that part goes (Wine puts anonymous memory there).
     let hit = m.range(..=at).next_back().map(|(&s, b)| (s, b.len)).filter(|&(s, l)| at < s + l);
@@ -365,6 +373,7 @@ pub(crate) fn free_range(at: usize, len: usize, release: bool) {
             ERRORS.fetch_add(1, Ordering::Relaxed);
         }
     }
+    None
 }
 
 /// Pool offsets (bytes) the page pool spans; its window reserves as much address space.
@@ -432,8 +441,13 @@ fn create_pool(c: &Client) -> Option<PagePool> {
     })
 }
 
-/// Address space of ours for the pool's window, above the title's 40 bits where the host allows.
+/// Address space of ours for the pool's window, above the title's 40 bits where the host allows. On
+/// Windows itself: a placeholder (umem maps views into it) at 2^39, where umem's windows can still hold it
+/// (NVIDIA: bias + address under 1 TiB, umem `BIAS_REQUEST`).
 fn reserve_window(len: usize) -> Option<usize> {
+    if super::hostmem::native() {
+        return reserve_window_native(len);
+    }
     use windows_sys::Win32::System::Memory::{
         MEM_ADDRESS_REQUIREMENTS, MEM_EXTENDED_PARAMETER, MEM_RESERVE, MemExtendedParameterAddressRequirements,
         PAGE_NOACCESS, VirtualAlloc, VirtualAlloc2,
@@ -458,6 +472,31 @@ fn reserve_window(len: usize) -> Option<usize> {
     }
     if at == 0 {
         tracing::warn!(error = %std::io::Error::last_os_error(), "umem: no address space for the page pool's window");
+        return None;
+    }
+    Some(at)
+}
+
+fn reserve_window_native(len: usize) -> Option<usize> {
+    use windows_sys::Win32::System::Memory::{
+        MEM_ADDRESS_REQUIREMENTS, MEM_EXTENDED_PARAMETER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, MemExtendedParameterAddressRequirements,
+        PAGE_NOACCESS, VirtualAlloc2,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut requirements = MEM_ADDRESS_REQUIREMENTS {
+        LowestStartingAddress: (1usize << 39) as *mut c_void,
+        HighestEndingAddress: ((3usize << 38) - 1) as *mut c_void,
+        Alignment: 0,
+    };
+    let mut parameter = MEM_EXTENDED_PARAMETER::default();
+    parameter.Anonymous1._bitfield = MemExtendedParameterAddressRequirements as u64;
+    parameter.Anonymous2.Pointer = (&raw mut requirements).cast();
+    // SAFETY: a plain placeholder reservation; the parameter outlives the call.
+    let at = unsafe {
+        VirtualAlloc2(GetCurrentProcess(), std::ptr::null(), len, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, &mut parameter, 1)
+    } as usize;
+    if at == 0 {
+        tracing::warn!(error = %std::io::Error::last_os_error(), "umem: no address space at 2^39 for the page pool's window");
         return None;
     }
     Some(at)

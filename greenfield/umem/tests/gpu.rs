@@ -4,6 +4,13 @@ use umem::*;
 
 const KINDS: [Kind; 3] = Kind::ALL;
 
+/// The smallest piece the host maps at an address: 4 KiB on Linux; 64 KiB on Windows, which maps views at
+/// its allocation granularity (umem os_windows.rs; smaller is a loud error there, never rounded).
+#[cfg(unix)]
+const GRAIN: usize = 4096;
+#[cfg(windows)]
+const GRAIN: usize = 64 << 10;
+
 #[test]
 fn commit_each_kind_cpu_gpu_roundtrip() {
     let h = harness(small_cfg());
@@ -59,7 +66,9 @@ fn views_repoint_unview_decommit_recommit() {
             h.mem.view(&blk, 5 * 64 * KIB, 64 * KIB, pool(1)).unwrap();
             assert_eq!(rd(pool(1)), 0x1005);
             assert_eq!(rd(pool(0)), 0x1003);
-            // 4 KiB piece in the middle of a window
+            // 4 KiB piece in the middle of a window (Linux: Windows cannot cut a 64 KiB view, os_windows.rs)
+            #[cfg(unix)]
+            {
             h.mem.view(&blk, 7 * 64 * KIB + 4096, 4096, pool(0) + 8192).unwrap();
             wr(w + 7 * 64 * KIB as usize + 4096, 0x7777);
             assert_eq!(rd(pool(0) + 8192), 0x7777);
@@ -82,6 +91,7 @@ fn views_repoint_unview_decommit_recommit() {
             assert!(!readable(pool(0) + 8192));
             assert!(readable(pool(0) + 4096));
             assert!(h.mem.gpu_address_of(pool(0) + 8192).is_none());
+            }
             // decommit unmaps the primary range and every view; ranges stay reserved
             h.mem.decommit(&blk).unwrap();
             for a in [w, pool(0), pool(1), pool(0) + 12288] {
@@ -94,10 +104,10 @@ fn views_repoint_unview_decommit_recommit() {
             let blk2 = h.mem.commit(kind, w, MIB).unwrap();
             wr(w + 8, 0x4242);
             assert_eq!(rd(w + 8), 0x4242);
-            h.fill(w + 4096, 4096, 0x99);
-            assert_eq!(rd(w + 4096), 0x99);
+            h.fill(w + GRAIN, GRAIN as u64, 0x99);
+            assert_eq!(rd(w + GRAIN), 0x99);
             // overlapping commit is refused
-            assert!(matches!(h.mem.commit(kind, w + 4096, 4096), Err(Error::Overlap)));
+            assert!(matches!(h.mem.commit(kind, w + GRAIN, GRAIN as u64), Err(Error::Overlap)));
             // a stale block cannot be decommitted twice
             assert!(matches!(h.mem.decommit(&blk), Err(Error::UnknownBlock)));
             h.mem.decommit(&blk2).unwrap();
@@ -110,7 +120,7 @@ fn gpu_address_of_boundaries() {
     let h = harness(small_cfg());
     let w = window(64 * MIB);
     let a = h.mem.commit(Kind::GttCached, w, 64 * KIB).unwrap();
-    let b = h.mem.commit(Kind::GttCached, w + 64 * KIB as usize, 4096).unwrap(); // adjacent
+    let b = h.mem.commit(Kind::GttCached, w + 64 * KIB as usize, GRAIN as u64).unwrap(); // adjacent
     let c = h.mem.commit(Kind::GttCached, w + 2 * MIB as usize, 3 * MIB).unwrap(); // large aligned
     assert!(h.mem.gpu_address_of(w - 1).is_none());
     let (ba, oa, da) = h.mem.gpu_address_of(w).unwrap();
@@ -125,7 +135,7 @@ fn gpu_address_of_boundaries() {
     let (_, ob, db) = h.mem.gpu_address_of(w + 64 * KIB as usize).unwrap();
     assert_eq!(db, b.device_address());
     assert_eq!(ob, b.extents[0].buffer_offset);
-    assert!(h.mem.gpu_address_of(w + 64 * KIB as usize + 4096).is_none());
+    assert!(h.mem.gpu_address_of(w + 64 * KIB as usize + GRAIN).is_none());
     // aligned big one: first, last, one past
     assert_eq!(h.mem.gpu_address_of(w + 2 * MIB as usize).unwrap().2, c.device_address());
     assert_eq!(h.mem.gpu_address_of(w + 5 * MIB as usize - 1).unwrap().2, c.device_address() + 3 * MIB - 1);
@@ -134,16 +144,17 @@ fn gpu_address_of_boundaries() {
     assert_eq!(a.buffer(), c.buffer());
     // view boundaries: view of c's last page at an odd place
     let v = w + 20 * MIB as usize;
-    h.mem.view(&c, 3 * MIB - 4096, 4096, v + 4096).unwrap();
+    let g = GRAIN as u64;
+    h.mem.view(&c, 3 * MIB - g, g, v + GRAIN).unwrap();
     assert!(h.mem.gpu_address_of(v).is_none());
     // A view's device address is its own place in the window; its bytes are c's last page.
-    assert_eq!(h.mem.gpu_address_of(v + 4096).unwrap().2, h.mem.device_bias() + (v + 4096) as u64);
-    assert_eq!(h.mem.gpu_address_of(v + 8191).unwrap().2, h.mem.device_bias() + (v + 8191) as u64);
-    assert_eq!(h.mem.backing_of(v + 4096).unwrap().0, h.mem.backing_of(w + 5 * MIB as usize - 4096).unwrap().0);
-    assert!(h.mem.gpu_address_of(v + 8192).is_none());
+    assert_eq!(h.mem.gpu_address_of(v + GRAIN).unwrap().2, h.mem.device_bias() + (v + GRAIN) as u64);
+    assert_eq!(h.mem.gpu_address_of(v + 2 * GRAIN - 1).unwrap().2, h.mem.device_bias() + (v + 2 * GRAIN - 1) as u64);
+    assert_eq!(h.mem.backing_of(v + GRAIN).unwrap().0, h.mem.backing_of(w + 5 * MIB as usize - GRAIN).unwrap().0);
+    assert!(h.mem.gpu_address_of(v + 2 * GRAIN).is_none());
     // invalid arguments
     assert!(h.mem.view(&c, 0, 4 * MIB, v).is_err());
-    assert!(h.mem.view(&c, 100, 4096, v).is_err());
+    assert!(h.mem.view(&c, 100, g, v).is_err());
     assert!(h.mem.commit(Kind::GttCached, w + 30 * MIB as usize + 1, 4096).is_err());
     for blk in [a, b, c] { h.mem.decommit(&blk).unwrap(); }
 }
@@ -163,16 +174,17 @@ fn large_commit_extents_and_chunk_reuse() {
         assert_eq!(rd(w + 16 * MIB as usize + 4096), 11);
     }
     // a view spanning the extent border is split into two mappings
-    h.mem.view(&big, 8 * MIB - 8192, 16384, w + 100 * MIB as usize).unwrap();
+    h.mem.view(&big, 8 * MIB - 2 * GRAIN as u64, 4 * GRAIN as u64, w + 100 * MIB as usize).unwrap();
+    let (before, at) = (w + 100 * MIB as usize + 2 * GRAIN - 4, w + 100 * MIB as usize + 2 * GRAIN);
     unsafe {
-        assert_eq!(rd(w + 100 * MIB as usize + 8188), 11);
-        assert_eq!(rd(w + 100 * MIB as usize + 8192), 22);
+        assert_eq!(rd(before), 11);
+        assert_eq!(rd(at), 22);
     }
-    let l1 = h.mem.locate(w + 100 * MIB as usize + 8188).unwrap();
-    let l2 = h.mem.locate(w + 100 * MIB as usize + 8192).unwrap();
+    let l1 = h.mem.locate(before).unwrap();
+    let l2 = h.mem.locate(at).unwrap();
     assert_eq!(l1.remaining, 4);
     let mem = |a: usize| h.mem.memory_of(a).unwrap().0;
-    assert_ne!(mem(w + 100 * MIB as usize + 8188), mem(w + 100 * MIB as usize + 8192), "two extents, two buffer objects");
+    assert_ne!(mem(before), mem(at), "two extents, two buffer objects");
     let _ = l2;
     h.mem.decommit(&big).unwrap();
     assert_eq!(h.mem.budget(Kind::GttCached).used, 0);

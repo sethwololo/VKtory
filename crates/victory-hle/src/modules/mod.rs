@@ -40,6 +40,7 @@ pub mod xgameui;
 pub mod xmem;
 #[cfg(windows)]
 pub(crate) mod umem;
+pub(crate) mod hostmem;
 #[cfg(windows)]
 pub(crate) mod memoutside;
 pub(crate) mod viewspace;

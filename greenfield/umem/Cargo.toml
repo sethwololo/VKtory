@@ -10,4 +10,4 @@ ash = "=0.38.0"
 libc = "=0.2.191"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Threading", "Win32_System_Diagnostics_Debug"] }
