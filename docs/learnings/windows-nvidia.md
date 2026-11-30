@@ -150,3 +150,10 @@ when it creates them.
 `cargo test -p victory-shader --lib` natively on Windows on this card: 339 passed, 0 failed, 5 ignored, 348 s. On
 Windows the on-card tests (wave64, VALU, waterfall) create a host D3D12 device, here the RTX 4090, instead of
 skipping as on Linux. A few VALU checks are tied to an AMD vendor id (`valu_tests.rs`), so not every check runs here.
+
+D3D12 here is only the test harness for the translator's output: victory-shader emits DXIL, and the tests run that
+DXIL on a D3D12 device to check that it computes what the console instruction computes (on this card with 32-lane
+waves, so the wave64-on-32 lowering is exercised). The game does not use D3D12. Its route is DXIL -> dxil-spirv ->
+SPIR-V -> Vulkan, with title memory shared with the GPU at the title's addresses. So these tests prove the
+translator's semantics, not the dxil-spirv step, vkback's binding model or the memory model; the ROADMAP item "On-card
+tests on the Vulkan path" covers that.

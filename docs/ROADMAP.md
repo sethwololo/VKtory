@@ -648,6 +648,10 @@ prison cell and the boat start with no loud-fail errors. Performance is mileston
   - Of the 1,166 console wave64 compute programs, 20 still require 64 lanes and 10 take an approximate
     per-half-wave form (the "local waves" fallbacks change which lanes share a wave: not console behaviour).
     107 keep lane branches per lane that a 64-lane host takes wave-wide.
+  - Milestone 1: on 32-lane hosts, translations use `VICTORY_WAVE_LOCAL=idiom` (no approximate forms), and vkback
+    refuses a pipeline whose program still requires 64 lanes: a counted, logged error. Only the refused programs
+    the standard scenes use become translator work. Programs that keep lane branches per lane are accepted and
+    counted, as on the reference.
   - First validation: the D3D12 on-card tests (wave64, VALU, waterfall), which run natively on Windows.
 - **Start:** `crates/victory-shader/src/emit/mod.rs` (`host_max_wave`), `lower.rs` (`exchange`),
   `greenfield/vkback/src/pipejob.rs`.
