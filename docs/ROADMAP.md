@@ -690,6 +690,17 @@ prison cell and the boat start with no loud-fail errors. Performance is mileston
     refuses a pipeline whose program still requires 64 lanes: a counted, logged error. Only the refused programs
     the standard scenes use become translator work. Programs that keep lane branches per lane are accepted and
     counted, as on the reference.
+  - Built (2026-11-30), not yet run in the game:
+    - vkback `host.rs` reads the device at start. Without 64-lane subgroups it sets `VICTORY_HOST_MAX_WAVE`,
+      `VICTORY_HOST_RDNA` and `VICTORY_WAVE_LOCAL=idiom` in the process (victory-shader `set_vkback_host` reads
+      the first two; translate-dir inherits them; all three are in the translation cache key). A value
+      already set that disagrees with the device is a loud error.
+    - `pipejob.rs` `stage_size` on such a host: mesh/task ask for no size. A compute stage that declares a size
+      the device runs gets it; one that declares none gets the driver's; one that still requires more is
+      refused and counted (`WAVE_REFUSED`).
+  - Open: the start-up check of the title-window view that crosses the seam of the two 64 GiB windows (it
+    needs a compute shader in vkback; winmem-probe `span` proved the read on this driver). It matters only for
+    title memory around 64 GiB.
   - First validation: the D3D12 on-card tests (wave64, VALU, waterfall), which run natively on Windows.
 - **Start:** `crates/victory-shader/src/emit/mod.rs` (`host_max_wave`), `lower.rs` (`exchange`),
   `greenfield/vkback/src/pipejob.rs`.

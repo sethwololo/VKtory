@@ -72,12 +72,38 @@ impl Code {
 /// `None`, a cache from before gpu-3), and those made with the size vkd3d-proton would pick.
 pub static WAVES_UNKNOWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static WAVE32_STAGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Compute stages refused because their translation still requires more lanes than the device runs (a console
+/// 64-lane program with no exact form on a 32-lane host: ROADMAP "Console wave64 on 32-lane hosts").
+pub static WAVE_REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The required subgroup size of a stage, 0 lanes = none (`None`).
 /// Mesh and task stages keep 64 lanes: RADV compiles mesh shaders as wave64 anyway
 /// (vkback-descriptors-and-hangs.md, `api_subgroup_size 64`), and the choice below was only
 /// measured for compute. Graphics stages ask for none (as before).
-fn stage_size(st: vk::ShaderStageFlags, waves: Option<crate::shader::Waves>) -> Option<u32> {
+fn stage_size(st: vk::ShaderStageFlags, waves: Option<crate::shader::Waves>) -> Result<Option<u32>, String> {
+    let lanes = crate::host::max_lanes();
+    if lanes < 64 {
+        // A device without 64-lane subgroups (host.rs): the translations were made for it, so a stage that
+        // declares no size runs at the driver's, one that declares a size the device runs gets it, and one that
+        // still requires more is refused, counted, never run with fewer lanes than it needs.
+        return match (st, waves) {
+            (vk::ShaderStageFlags::COMPUTE, Some(w)) if w.min > lanes => {
+                WAVE_REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Err(format!("compute stage requires waves of {} lanes, the device runs at most {lanes}", w.min))
+            }
+            (vk::ShaderStageFlags::COMPUTE, Some(w)) if w.min != 0 => Ok(Some(w.min)),
+            (vk::ShaderStageFlags::COMPUTE, None) => {
+                WAVES_UNKNOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(None)
+            }
+            _ => Ok(None),
+        };
+    }
+    Ok(stage_size_reference(st, waves))
+}
+
+/// [`stage_size`] on the reference host (waves of 32 and 64 lanes).
+fn stage_size_reference(st: vk::ShaderStageFlags, waves: Option<crate::shader::Waves>) -> Option<u32> {
     // AGENTS.md rule 29: a compute stage runs at the wave size the console ran it ([`console_size`]),
     // never forced against a declaration. The A/B switch VKB_WAVES (64, vkd3d, driver) and its bisect
     // list VKB_WAVES_ONLY were removed in the instance-node merge (2026-11-29, rule 28): their removal
@@ -204,7 +230,17 @@ pub fn make_with(dev: &ash::Device, cache: vk::PipelineCache, job: &Job, extra: 
                 }
             }
         }
-        let mut sizes: Vec<vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo> = job.stages.iter().map(|(st, c, w)| vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default().required_subgroup_size(stage_size(*st, *w).unwrap_or(0))).collect();
+        let sized: Result<Vec<u32>, String> = job.stages.iter().map(|(st, _, w)| stage_size(*st, *w).map(|n| n.unwrap_or(0))).collect();
+        let sized = match sized {
+            Ok(s) => s,
+            Err(e) => {
+                for m in modules {
+                    dev.destroy_shader_module(m, None);
+                }
+                return Err(e);
+            }
+        };
+        let mut sizes: Vec<vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo> = sized.iter().map(|&n| vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default().required_subgroup_size(n)).collect();
         let mut sci = vec![];
         for (((st, _, _), m), sz) in job.stages.iter().zip(&modules).zip(sizes.iter_mut()) {
             let mut ci = vk::PipelineShaderStageCreateInfo::default().stage(*st).module(*m).name(c"main");

@@ -166,6 +166,8 @@ extern "C" fn init(args: *mut c_void) -> i32 {
                 let queue = d.get_device_queue(m.queue_family(), 0);
                 *GPU.lock().unwrap() = Some(Gpu { queue, pool });
             }
+            // The device's waves for the translator and the pipelines (vkback host.rs), before anything translates.
+            vkback::host::set_from_device(m.instance(), m.physical_device(), &mut |s| log_line(s));
             c.o[1] = m.has_capture_replay() as u64;
             c.o[0] = m.device_bias();
             let _ = MEM.set(std::sync::Arc::new(m));

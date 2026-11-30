@@ -1401,9 +1401,17 @@ pub fn host_settings() -> [u32; 4] {
 /// (victory-gpu, for the descriptor slots a draw reads). These were the D3D12 host device's
 /// probed values on the RX 9070 XT (host.rs, descriptor/host.rs `probe_view_limit`) until that
 /// device went (cleanup, 2026-11-29).
+///
+/// A host with other waves or floats (the Windows port's NVIDIA card: 32 lanes, not RDNA) says so through
+/// `VICTORY_HOST_MAX_WAVE` (lanes) and `VICTORY_HOST_RDNA` (`0`/`1`), which vkback sets in its process from the
+/// device before anything translates (vkback host.rs `set_from_device`), so translate-dir (a child of it) and the
+/// PE side read the same. Owner: the Windows port. Reason: the device decides, one definition for both
+/// translators. Removal: not planned (a host property, not an A/B switch). Unset: the reference host (64, RDNA).
 pub fn set_vkback_host() {
-    set_host_max_wave(64);
-    set_host_rdna(true);
+    let lanes = std::env::var("VICTORY_HOST_MAX_WAVE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(64);
+    let rdna = std::env::var("VICTORY_HOST_RDNA").map_or(true, |v| v.trim() != "0");
+    set_host_max_wave(lanes);
+    set_host_rdna(rdna);
     super::shader::set_raw_views(VKBACK_RAW_VIEWS);
     super::shader::set_view_heap_limit(VKBACK_RAW_VIEWS - 1);
 }

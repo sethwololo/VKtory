@@ -16,6 +16,7 @@ macro_rules! envc {
 }
 
 pub mod collect;
+pub mod host;
 pub mod os;
 pub mod tape;
 mod cbpool;
