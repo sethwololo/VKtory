@@ -58,3 +58,27 @@ Agent distshadow, branch greenfield/distshadow (worktree <checkout>). Data:
   2.12/2.04 (wave-wide lane branches). *Solid* for the totals (two frames per arm, one run each).
 - Tools caveat: perf_event_open is refused for agents (also outside the sandbox, also boat30's perf package), ptrace
   attach too (yama 1); time with one process per shader instead.
+
+## Follow-up: the LDS stack pops of lanes outside EXEC (2026-11-30)
+
+- **Symptom (hw-bvh traces):** with the lane writes fixed, a1b20bc4 still tested wild node pointers (floats such as
+  0x43a00000, the pop at 0x2768 reading LDS slot 484 of 512). The console caps its LDS stack: every push checks
+  `s_add_i32 s26, sp, 2; s_cmpk_gt_i32 s26, 0x100` (ISA 0x1acc, 0xa34, 0x2e84, 0x3ee0), and the pops
+  (0x16c0, 0x2750 and the other two copies, ds_read2 at 0x16d8, 0x2768, 0x3ae8, 0x4b78: `v_cmp_gt_i32 vcc, 1, v30; s_cbranch_vccnz empty; ... v_cmp_ne_u32 vcc, 0, v32;
+  s_cbranch_vccz loop; v_readfirstlane sp/ptr`) never go past it. The pushes are right; the pop's result was stale.
+- **Cause:** `scalar_splits` takes the region around the walker wave-wide, so lanes outside EXEC (pixels that need no
+  shadow ray) run the pop loop. Its two branches stayed per lane: `vccz` loops back when `!(vcc & exec)`, which is true
+  in a lane outside EXEC, so that lane spun to the loop limit (4,096, then left as if found) while the lanes in EXEC left.
+  Behind the loop `structure` had derived "EXEC holds in every lane that arrives" from the exit taken on `vcc & exec`,
+  so the `v_readfirstlane_b32` of the popped stack pointer and node pointer got no EXEC guard: `WaveReadLaneFirst` took
+  lane 0's value, and lane 0 outside EXEC holds a stale v29/v30 (an `image_bvh_intersect_ray` result: a float or a node
+  pointer). The console reads the first lane of EXEC.
+- **Fix:** `lower::lane_loops` names the per-lane loop-closing and loop-leaving branches on VCC (known wave meaning) of a loop that
+  holds EXEC-guarded vector code and leaves to unguarded vector code, once some branch is wave-wide; `emit` and `widen` take them wave-wide too (`waveAnyTrue` /
+  `waveAllTrue`, lanes outside EXEC leave with the rest, the first-lane read keeps its EXEC guard). The form without them
+  is tried when the wider one is refused. a1b20bc4: 29 -> 37 wave-wide branches (the four pops). TRANSLATOR_VERSION 11.
+  Test: `emit::lane_loop_tests` (structure and lowering on a 32-lane snippet of the pop's shape).
+- **Whole-store diff (rule 15, compute programs of the shader store, translate-dir old vs new):** 12 of 2,734 change
+  (a1b20bc4, e8c96235 and ten others), no new failure, no "could not be taken wave-wide" fallback. A first criterion
+  (any EXEC-guarded loop) changed 920; the branch must close on VCC and the loop's exit target hold unguarded vector code.
+  Not run: a game run.

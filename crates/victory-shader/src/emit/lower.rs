@@ -737,6 +737,11 @@ pub(super) fn set_needs(needs: Vec<usize>) {
 /// loop. Not the branches the wave takes together already, nor those on scalar conditions.
 /// (trustno1 64d4931b.)
 pub(super) fn loop_branches(p: &Program, st: &Structured) -> HashSet<usize> {
+    loops_with_branches(p, st).into_iter().flat_map(|(_, branches)| branches).collect()
+}
+
+/// Each loop of `p` (its blocks) with its [`loop_branches`].
+fn loops_with_branches(p: &Program, st: &Structured) -> Vec<(Vec<bool>, Vec<usize>)> {
     let n = p.blocks.len();
     let mut rpo = vec![usize::MAX; n];
     for (i, b) in crate::ir::reverse_postorder(&p.blocks).into_iter().enumerate() {
@@ -749,7 +754,7 @@ pub(super) fn loop_branches(p: &Program, st: &Structured) -> HashSet<usize> {
             _ => Vec::new(),
         }
     };
-    let mut out = HashSet::new();
+    let mut out = Vec::new();
     for latch in (0..n).filter(|&b| rpo[b] != usize::MAX) {
         for head in succ(latch).into_iter().filter(|&h| rpo[h] <= rpo[latch]) {
             // the loop's blocks: the head, and what reaches the latch without passing it
@@ -763,15 +768,59 @@ pub(super) fn loop_branches(p: &Program, st: &Structured) -> HashSet<usize> {
                 body[b] = true;
                 stack.extend(p.blocks[b].preds.iter().copied().filter(|&q| rpo[q] != usize::MAX));
             }
+            let mut branches = Vec::new();
             for b in (0..n).filter(|&b| body[b]) {
                 let LaneExit::Branch { when, taken, not_taken } = st.exits[b] else { continue };
                 let leaves = !body[taken] || !body[not_taken] || b == latch;
                 let per_lane = !st.wide.contains(&b)
                     && !st.bools.support(when).iter().all(|a| matches!(a, Atom::Uniform(_)));
                 if leaves && per_lane && st.wave_any.get(b).copied().flatten().is_some() {
-                    out.insert(b);
+                    branches.push(b);
                 }
             }
+            out.push((body, branches));
+        }
+    }
+    out
+}
+
+/// The per-lane branches (by block) that close or leave a loop ([`loop_branches`]) that lanes
+/// outside EXEC run and whose exit only lanes in EXEC take: a vector instruction in the loop
+/// keeps an EXEC guard the structure could not drop, and one in a block the loop leaves to has
+/// none (the exit taken on `vcc & exec` taught it EXEC). Only meaningful once some branch is
+/// taken wave-wide ([`scalar_splits`]), which is what brings those lanes in (a per-lane skip
+/// keeps them out of the region).
+///
+/// Per lane, a lane outside EXEC decides the exit from its own bit: `vccz` loops back when no
+/// lane's compare holds, and its compare is false outside EXEC, so it spins until
+/// [`LOOP_LIMIT`] while the lanes in EXEC leave, and then comes out of the loop with the values
+/// it held before it (a stale VGPR). The console's wave leaves together, and the first-lane
+/// reads behind the loop (`v_readfirstlane_b32` takes the first lane of EXEC) give the lane in
+/// EXEC's value; lowered, the read behind the loop counted only lanes that reach it by the
+/// loop's exit and took lane 0's stale value when lane 0 was outside EXEC: the distant-shadow
+/// walkers' LDS stack pops (`v_readfirstlane_b32 s92, v29` after the pop loop, a1b20bc4 0x2790)
+/// returned a stale stack pointer and node pointer. Taken wave-wide ([`structure_wide`]), the
+/// lanes leave together and EXEC stays a guard on the read.
+pub(super) fn lane_loops(p: &Program, st: &Structured) -> HashSet<usize> {
+    let vector = |b: usize, i: usize, inst: &Inst| inst.name().starts_with("v_") && st.guards[b][i].is_none();
+    let mut out = HashSet::new();
+    // (a test of VCC: `vcc & exec` is false for a lane outside EXEC whatever it holds; a loop
+    // that runs on the lane's own live bit, SCC of `s_andn2 live, live, exec`, lets it leave)
+    let on_vcc = |b: usize| {
+        p.blocks[b].insts.last().is_some_and(|i| matches!(i.name(), "s_cbranch_vccz" | "s_cbranch_vccnz"))
+    };
+    for (body, branches) in loops_with_branches(p, st) {
+        let branches: Vec<usize> = branches.into_iter().filter(|&b| on_vcc(b)).collect();
+        let guarded = (0..body.len()).any(|b| body[b] && st.guards[b].iter().any(Option::is_some));
+        let leaves_to_unguarded = branches.iter().any(|&b| {
+            let exits = match st.exits[b] {
+                LaneExit::Branch { taken, not_taken, .. } => [taken, not_taken],
+                _ => return false,
+            };
+            exits.iter().any(|&t| !body[t] && p.blocks[t].insts.iter().enumerate().any(|(i, inst)| vector(t, i, inst)))
+        });
+        if guarded && leaves_to_unguarded {
+            out.extend(branches);
         }
     }
     out
