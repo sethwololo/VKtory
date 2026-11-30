@@ -655,7 +655,8 @@ extern "C" fn live_frame(args: *mut c_void) -> i32 {
 /// The title's window, to present into (`vkback::present`).
 extern "C" fn live_window(args: *mut c_void) -> i32 {
     let c = unsafe { &mut *(args as *mut Call) };
-    log_line(&format!("vkback live: the title's window {:#x} is X window {:#x} (client {}x{})", c.a[1], c.a[0], c.a[2], c.a[3]));
+    let what = if cfg!(unix) { "X window" } else { "presented as" };
+    log_line(&format!("vkback live: the title's window {:#x} is {what} {:#x} (client {}x{})", c.a[1], c.a[0], c.a[2], c.a[3]));
     vkback::present::set_game_window(c.a[0]);
     c.ret = 0;
     0

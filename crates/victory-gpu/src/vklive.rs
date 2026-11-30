@@ -113,7 +113,8 @@ pub(crate) fn title_window_made(hwnd: usize) {
 /// it is new or changed. winex11 keeps it in the window property `__wine_x11_whole_window`
 /// (winex11 window.c `whole_window_prop`) and makes it again on some style changes, so it is read
 /// again once a second (a wineserver call). Only winex11 sets it: under winewayland nothing can be
-/// shown, which is logged once.
+/// shown, which is logged once. On Windows itself the window id handed over is the HWND (vkback
+/// present/win32.rs makes its surface on it).
 fn send_window() {
     use windows_sys::Win32::Foundation::{HWND, RECT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetPropW};
@@ -126,9 +127,13 @@ fn send_window() {
         }
         return;
     }
-    let name: Vec<u16> = "__wine_x11_whole_window\0".encode_utf16().collect();
-    // SAFETY: a property read of the title's window; the name is NUL-terminated.
-    let xid = unsafe { GetPropW(hwnd as HWND, name.as_ptr()) } as u64;
+    let xid = if crate::unixgate::under_wine() {
+        let name: Vec<u16> = "__wine_x11_whole_window\0".encode_utf16().collect();
+        // SAFETY: a property read of the title's window; the name is NUL-terminated.
+        (unsafe { GetPropW(hwnd as HWND, name.as_ptr()) }) as u64
+    } else {
+        hwnd as u64
+    };
     if xid == 0 {
         if !WARNED.swap(true, Relaxed) {
             tracing::warn!(
@@ -149,7 +154,7 @@ fn send_window() {
     call.a = [xid, hwnd as u64, (rect.right - rect.left) as u64, (rect.bottom - rect.top) as u64, 0, 0];
     // SAFETY: as in `send`.
     let st = unsafe { crate::unixgate::dispatch(c.dispatch, c.funcs, OP_LIVE_WINDOW, (&raw mut call).cast()) };
-    tracing::info!(hwnd = format_args!("{hwnd:#x}"), xid = format_args!("{xid:#x}"), status = st, "vkback live: the title's window handed to the unix side");
+    tracing::info!(hwnd = format_args!("{hwnd:#x}"), window = format_args!("{xid:#x}"), status = st, "vkback live: the title's window handed to the renderer");
 }
 
 /// The frame flight recorder's note of title present `frame` (vkback frec.rs, `OP_LIVE_FRAME`), on the

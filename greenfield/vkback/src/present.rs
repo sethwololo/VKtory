@@ -8,6 +8,10 @@
 //!
 //! Only winex11: with winewayland the property is not set and nothing is shown (the PE side logs
 //! it). See docs/learnings/present.md (VIctory-learnings).
+//!
+//! On Windows itself the window id is the title's HWND, and the surface is made on it directly
+//! (present/win32.rs). The window-system part is `native::Native` (xcb.rs on Linux, win32.rs on Windows):
+//! open, surface, follow, resize; everything from the swapchain on is the same.
 use crate::dev::Dev;
 use ash::vk;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -18,7 +22,23 @@ mod line;
 mod overlay;
 mod scale;
 mod shot;
+#[cfg(unix)]
 mod xcb;
+#[cfg(unix)]
+use xcb as native;
+#[cfg(windows)]
+mod win32;
+#[cfg(windows)]
+use win32 as native;
+
+/// What the game window did since the last look (`native::Native::follow`).
+#[derive(Default)]
+pub(super) struct Followed {
+    pub(super) size: Option<(u32, u32)>,
+    pub(super) destroyed: bool,
+    /// Some(false) after a minimise, Some(true) when shown again.
+    pub(super) mapped: Option<bool>,
+}
 
 /// What a present shows: the title's frame (with the compile line over it for a moment after a
 /// wait, `line`), or the last one shown with the compile line over it (`pipewait`).
@@ -27,10 +47,12 @@ pub enum Source<'a> {
     Overlay { text: &'a str, done: usize, total: usize },
 }
 
-/// The X window of the title's HWND (0: none known yet), from the PE side.
+/// The title's window (0: none known yet), from the PE side: the X window of its HWND under Wine, the
+/// HWND itself on Windows.
 static GAME_WINDOW: AtomicU64 = AtomicU64::new(0);
 
-/// The PE side's `OP_LIVE_WINDOW`: the title's window is now X window `window`.
+/// The PE side's `OP_LIVE_WINDOW`: the title's window is now `window` (an X window id under Wine, an
+/// HWND on Windows).
 pub fn set_game_window(window: u64) {
     GAME_WINDOW.store(window, Relaxed);
 }
@@ -126,15 +148,13 @@ impl From<String> for ShowError {
 }
 
 struct Presenter {
-    x: &'static xcb::Xcb,
-    conn: *mut xcb::Conn,
-    /// The game window (Wine's whole window) and our child in it.
+    /// The game window, the window system's side (xcb.rs: our child in Wine's whole window; win32.rs:
+    /// the title's HWND).
+    native: native::Native,
+    /// The game window's id as the PE side named it (a new one makes a new presenter).
     parent: u64,
-    child: u32,
     /// False while the game window is unmapped (minimised): frames are not shown then.
     mapped: bool,
-    /// X errors on our connection, by (major request, error code): each kind logged once.
-    x_errors: std::collections::HashMap<(u8, u8), u64>,
     surface_fn: ash::khr::surface::Instance,
     swap_fn: ash::khr::swapchain::Device,
     surface: vk::SurfaceKHR,
@@ -202,35 +222,12 @@ pub fn count_left(req: &std::path::Path) -> Option<u32> {
 
 impl Presenter {
     fn new(d: &Dev, parent: u64, log: &mut dyn FnMut(&str)) -> Result<Presenter, String> {
-        let x = xcb::Xcb::load()?;
-        let parent32 = u32::try_from(parent).map_err(|_| format!("{parent:#x} is no X window id"))?;
+        let (native, w, h) = native::Native::open(parent, log)?;
         unsafe {
-            // DISPLAY is Wine's own (the process's environment): the same server as the window.
-            let conn = (x.connect)(std::ptr::null(), std::ptr::null_mut());
-            if (x.has_error)(conn) != 0 {
-                (x.disconnect)(conn);
-                return Err("xcb_connect failed (DISPLAY?)".into());
-            }
-            let (w, h) = match x.size(conn, parent32) {
-                Ok(s) => s,
-                Err(code) => {
-                    (x.disconnect)(conn);
-                    return Err(format!("the game window cannot be read (X error {code})"));
-                }
-            };
-            // Size changes and unmaps (minimise) of the game window come to us as events.
-            x.watch(conn, parent32);
-            let child = x.child(conn, parent32, w, h);
-            (x.map_window)(conn, child);
-            (x.flush)(conn);
-            log(&format!("vkback live: presenting into the game window {parent:#x} ({w}x{h}) through our child window {child:#x}"));
             let mut p = Presenter {
-                x,
-                conn,
+                native,
                 parent,
-                child,
                 mapped: true,
-                x_errors: Default::default(),
                 surface_fn: ash::khr::surface::Instance::new(&d.entry, &d.instance),
                 swap_fn: ash::khr::swapchain::Device::new(&d.instance, &d.dev),
                 surface: vk::SurfaceKHR::null(),
@@ -267,10 +264,7 @@ impl Presenter {
                 pending: None,
             };
             // From here on Drop frees what was made.
-            let xs = ash::khr::xcb_surface::Instance::new(&d.entry, &d.instance);
-            p.surface = xs
-                .create_xcb_surface(&vk::XcbSurfaceCreateInfoKHR::default().connection(conn.cast()).window(child), None)
-                .map_err(|e| format!("xcb surface: {e}"))?;
+            p.surface = p.native.surface(&d.entry, &d.instance)?;
             if !p.surface_fn.get_physical_device_surface_support(d.phys, d.family, p.surface).unwrap_or(false) {
                 return Err("queue family cannot present to the surface".into());
             }
@@ -559,14 +553,7 @@ impl Presenter {
     /// The game window's events since the last frame: our child follows its size, a minimise
     /// stops showing, a destroy ends the presenter.
     fn follow(&mut self, d: &Dev, log: &mut dyn FnMut(&str)) -> Result<(), ShowError> {
-        let seen = xcb::drain(self.x, self.conn, self.parent as u32);
-        for e in seen.errors {
-            let n = self.x_errors.entry(e).or_default();
-            *n += 1;
-            if *n == 1 {
-                log(&format!("vkback live: X error {} on request {} of our window connection (each kind logged once)", e.1, e.0));
-            }
-        }
+        let seen = self.native.follow(log);
         if seen.destroyed {
             return Err(Gone);
         }
@@ -576,10 +563,7 @@ impl Presenter {
         if let Some((w, h)) = seen.size
             && (w, h) != (self.extent.width, self.extent.height)
         {
-            self.x.resize(self.conn, self.child, w, h);
-            // The size must be the server's before the surface's extent is asked for (Mesa asks on
-            // the same connection, so a round trip after the request is enough).
-            let _ = self.x.size(self.conn, self.child);
+            self.native.resize(w, h);
             self.recreate(d)?;
             log(&format!("vkback live: the game window is now {w}x{h}; swapchain made again"));
         }
@@ -853,10 +837,6 @@ impl Drop for Presenter {
                 self.dev.destroy_buffer(b.buf, None);
                 self.dev.free_memory(b.mem, None);
             }
-            // Gone already if the game window was destroyed (an error event nobody reads then).
-            (self.x.destroy_window)(self.conn, self.child);
-            (self.x.flush)(self.conn);
-            (self.x.disconnect)(self.conn);
         }
     }
 }

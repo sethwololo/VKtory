@@ -664,10 +664,17 @@ prison cell and the boat start with no loud-fail errors. Performance is mileston
   (`TITLE_ADDRESS_BITS`).
 
 ### Presentation and input
-- **Goal:** present into the title's HWND with `VK_KHR_win32_surface` (`present/win32.rs` beside `xcb.rs`); the
-  pacing above the surface stays shared. F9 through a polling thread off the hot threads.
-- **Start:** `greenfield/vkback/src/present.rs`, `crates/victory-gpu/src/vklive.rs` (window hand-off),
-  `greenfield/vkback/src/hotkey.rs`.
+- **Goal:** present into the title's window on Windows.
+- **Known (2026-11-30): built, not yet run in the game.**
+  - The presenter's window-system part is `present::native::Native` (open, surface, follow, resize, close):
+    `xcb.rs` on Linux (our child window in Wine's whole window, the code that was there) and `win32.rs` on
+    Windows (the title's HWND, `VK_KHR_win32_surface`, its state read each frame: `IsWindow`, `IsIconic`,
+    `GetClientRect`). From the swapchain on, nothing changed.
+  - The PE side hands over the HWND itself on Windows (`vklive.rs` `send_window`; under Wine the X window from
+    `__wine_x11_whole_window`).
+  - F9 already comes from the PE side (victory-hle `gameinput.rs`), so nothing was needed there.
+- **Start:** `greenfield/vkback/src/present.rs`, `present/win32.rs`, `present/xcb.rs`,
+  `crates/victory-gpu/src/vklive.rs`.
 
 ### Console wave64 on 32-lane hosts
 - **Goal:** compute, mesh and task programs run with console semantics on 32-lane subgroups.
