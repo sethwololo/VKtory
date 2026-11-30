@@ -9,21 +9,28 @@ Every number below comes from this machine. Probes: `greenfield/tools/winmem-pro
 ## Current state (2026-11-30)
 
 - Nothing runs on Windows yet. Device capabilities and the title-memory model are probed (below).
-- **Title memory has a working model on Windows, with exact identity:** Vulkan memory of the kind's type is
-  allocated at the title address as its opaque capture address, exported as a Win32 handle and mapped by Windows
-  at the title address (`MapViewOfFile3` into a placeholder). The GPU reads it at **device address = title
-  address** (bias 0, where RADV needs a bias). Another view of the same pages at another title address works on
-  both sides: a second Windows view of the handle for the CPU, and a re-import of the handle with that address
-  as its capture address for the GPU. All three umem kinds (VRAM through resizable BAR, cached RAM,
-  write-combined RAM) work. No sparse binding is needed.
-- **Sparse windows cannot hold CPU-visible memory:** a sparse buffer accepts only the device-local,
-  non-host-visible type, whatever external handle type it declares, and imports of CPU-visible memory under
-  that type fail. The Linux title window (one 128 GiB sparse buffer) is not possible here.
+- **Title memory can work as umem's Linux model, sparse windows included** (`sparse-any`, `window`): on Linux,
+  dma-buf memory is mmapped at the title address and bound into sparse windows at `title address + bias`. Here:
+  - CPU side: Vulkan memory of the kind's type, exported as a Win32 handle and mapped by Windows at the title
+    address with `MapViewOfFile3`. All three kinds work: VRAM through resizable BAR, cached RAM, write-combined
+    RAM.
+  - GPU side: that memory bound into sparse windows. The windows' memory requirements offer only the
+    device-local type, but **the driver binds CPU-visible memory anyway and the GPU reads and writes it there**.
+    This is outside the Vulkan spec. Exported memory of each type and host-pointer imports of section views all
+    work.
+  - The title window: two 64 GiB windows back to back at bias 0x40_0000_0000 (one sparse buffer of 128 GiB is
+    refused; 96 GiB is accepted).
+  - With the windows held, the driver's plain allocations land outside them. *Superseded 2026-11-30:* the
+    earlier model (identity by re-importing at capture addresses, no sparse) breaks because the driver places
+    its own mappings among title addresses (pool probe below). The windows reserve the range.
+  - Binds cost 214 us one per call, 24-34 us each batched (RADV: ~16 us).
+- **The driver places its own mappings among title addresses** unless a sparse window holds them. Every memory
+  object gets a mapping at an address the driver picks, often right after the most recent one, beside the
+  buffer mapping at its capture address (`WINMEM_BINDLOG`).
 - **One storage-buffer descriptor across several allocations placed back to back works** (descriptor buffer, as
   vkback): a compute shader reads correctly on both sides of the seam. This is outside the Vulkan spec (a
-  descriptor's range must lie inside one buffer); it is what this driver does. Not tested: an access that lands
-  in a hole (no allocation at that address). Without sparse residency there is nothing there to read zeros, so
-  expect an MMU fault (device lost).
+  descriptor's range must lie inside one buffer). With two 64 GiB windows, the title-window view that crosses
+  their seam relies on it.
 - The GPU runs only 32-lane subgroups. **Every one of the title's 26,180 programs translates for a 32-lane host;
   137 compute programs (0.5 %) come out wrong or unusable there** (wave census below):
   - 20 still require 64 lanes and cannot run;
@@ -101,7 +108,7 @@ the CPU.
 4. Check: CPU writes through A, the GPU copies from B's buffer into A's buffer at +1 MiB, and the CPU reads it
    back through B. It matches for all three types.
 
-**No CPU-visible memory in sparse windows (`identity`, `window-import`).** A sparse buffer at the title address
+**No CPU-visible memory in sparse windows (`identity`, `window-import`).** *Superseded 2026-11-30 (`sparse-any`): the requirements say so, but binding it works.* A sparse buffer at the title address
 offers only type 1, whether it declares no external memory, `OPAQUE_WIN32` or `HOST_ALLOCATION`. Importing an
 exported type-2, -3 or -4 handle as type 1 fails (`ERROR_OUT_OF_DEVICE_MEMORY`).
 
@@ -157,3 +164,49 @@ waves, so the wave64-on-32 lowering is exercised). The game does not use D3D12. 
 SPIR-V -> Vulkan, with title memory shared with the GPU at the title's addresses. So these tests prove the
 translator's semantics, not the dxil-spirv step, vkback's binding model or the memory model; the ROADMAP item "On-card
 tests on the Vulkan path" covers that.
+
+## The page pool and the driver's own addresses (winmem-probe `pool`, `granule`, 2026-11-30) - *Solid*
+
+The title shows physical pages as 64 KiB views at scattered addresses (`XMemMapPhysicalPages`). The export model
+gives the GPU a title address only by importing a whole allocation again, so a view of part of an allocation has
+no GPU address of its own. Host-pointer imports cover that case:
+- **A host-pointer import whose capture address is the pointer itself gets device address = that address**, also
+  for views of a pagefile section. One import may span a run of views of scattered physical pages: 16 views over
+  pages 0, 37, 74, ... imported as one 1 MiB range at 0x68_0000_0000 work, and a GPU fill is seen in every view.
+  A second view of a page, imported at its own address, aliases on the GPU too.
+- Cost: an import of 64 KiB at its own address takes 240-315 us, freeing it 156-164 us (RADV sparse view: 41
+  us). Windows' own view takes 1.4-1.8 us. With 768 imports alive, an empty submit + wait takes 43-55 us and a
+  64 KiB copy + wait 52-64 us: many allocations do not make a plain submission slow.
+- Imports are host types only (RAM), so this serves the cached pool, not VRAM.
+- Adjacent 64 KiB imports work in any order (ascending, descending, odd then even): there is no 2 MiB granule.
+
+**The blocker: the driver places its own allocations among ours.**
+- A plain 16 MiB device-local buffer (no capture address) gets 0x740_0000 before any import: low addresses
+  inside the title's range. After 9 imports at 0x60_0000_0000.., it gets 0x60_0deb_0000, in the middle of
+  them.
+- With 1,024 scattered imports over a 256 MiB range, 256 of them, in one contiguous 16 MiB block from
+  0x60_0ddf_0000, are refused (`ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS`): the driver had put something of its own
+  there during the imports (the same block whether or not the probe made plain buffers).
+
+So title addresses on the GPU are only safe where nothing else can be placed. Vulkan's only way to hold
+addresses without memory is a sparse resource, and a sparse buffer cannot hold the CPU-visible memory that must
+then go there. Open: how to keep the driver out of the title's address ranges.
+
+## CPU-visible memory in sparse windows, and the window size (`sparse-any`, `window`, 2026-11-30) - *Solid*
+
+`sparse-any`: a 64 GiB sparse window at 0x40_0000_0000, and 64 MiB of memory bound at +256 MiB with
+`vkQueueBindSparse`, although the window's requirements offer only type 1. For exported memory of types 4, 3
+and 2, and for a host-pointer import of a pagefile section view: the bind succeeds, a GPU copy out of the window
+reads the bytes the CPU wrote, and a GPU fill through the window is seen by the CPU. Out of spec, like `span`.
+
+`window`, sparse buffers with a requested capture address:
+
+| Size at 0x40_0000_0000 | Result |
+| --- | --- |
+| 32, 64, 65, 96 GiB | accepted |
+| 128 GiB (2^37) | refused (`ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS`, also at 0x80_0000_0000) |
+| 128 GiB without a request | refused (out of device memory) |
+| Two 64 GiB windows at 0x40_0000_0000 and 0x50_0000_0000 | accepted; together they cover 2^37 |
+
+With the two windows held, 300 plain allocations of 64 KiB to 16 MiB, half device-local and half host-visible,
+all land outside them.

@@ -319,7 +319,9 @@ maintainer from reports; the owning or next agent fills in the exact commands.
   import of section views, which capture addresses buffers and memory accept, sparse bind cost, Win32 export
   mapped by Windows at fixed addresses, GPU aliases by re-import, and a descriptor read across allocations.
 - **Command:** `cd greenfield/tools/winmem-probe; $env:GLSLC='<Vulkan SDK>\Bin\glslc.exe'; cargo run --release
-  -- [host capture sparse-host bind-cost export identity export-views alias window-import span]` (default: all).
+  -- [host capture sparse-host bind-cost export identity export-views alias window-import span pool granule
+  sparse-any window]` (default: all). `WINMEM_BINDLOG=1` prints every device-address binding the driver reports,
+  its own included (`VK_EXT_device_address_binding_report`), on stderr.
 - **Where:** `greenfield/tools/winmem-probe` (own workspace, Windows only). Results:
   `docs/learnings/windows-nvidia.md`.
 - **Cost and limits:** seconds; 64 MiB allocations at fixed addresses 0x20_0000_0000 and up. It does not probe

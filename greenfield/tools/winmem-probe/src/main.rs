@@ -47,6 +47,27 @@ struct Gpu {
     mem: vk::PhysicalDeviceMemoryProperties,
 }
 
+/// `WINMEM_BINDLOG`: one stderr line per reported device-address binding.
+unsafe extern "system" fn binding_report(
+    _sev: vk::DebugUtilsMessageSeverityFlagsEXT,
+    _ty: vk::DebugUtilsMessageTypeFlagsEXT,
+    data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
+    _user: *mut c_void,
+) -> vk::Bool32 {
+    unsafe {
+        let mut p = (*data).p_next as *const vk::BaseInStructure<'_>;
+        while !p.is_null() {
+            if (*p).s_type == vk::StructureType::DEVICE_ADDRESS_BINDING_CALLBACK_DATA_EXT {
+                let b = &*(p as *const vk::DeviceAddressBindingCallbackDataEXT<'_>);
+                let obj = if (*data).object_count > 0 { format!("{:?}", (*(*data).p_objects).object_type) } else { "-".into() };
+                eprintln!("bind {:?} {:#x}+{:#x} {obj} flags {:?}", b.binding_type, b.base_address, b.size, b.flags);
+            }
+            p = (*p).p_next;
+        }
+    }
+    vk::FALSE
+}
+
 fn vkr<T>(what: &str, r: Result<T, vk::Result>) -> R<T> {
     r.map_err(|e| format!("{what}: {e}"))
 }
@@ -56,7 +77,23 @@ impl Gpu {
         unsafe {
             let entry = ash::Entry::load().map_err(|e| format!("vulkan loader: {e}"))?;
             let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
-            let instance = vkr("instance", entry.create_instance(&vk::InstanceCreateInfo::default().application_info(&app), None))?;
+            // `WINMEM_BINDLOG=1`: every device-address binding the driver reports, its own included
+            // (VK_EXT_device_address_binding_report), on stderr.
+            let bindlog = std::env::var_os("WINMEM_BINDLOG").is_some();
+            let iexts = [ash::ext::debug_utils::NAME.as_ptr()];
+            let mut ici = vk::InstanceCreateInfo::default().application_info(&app);
+            if bindlog {
+                ici = ici.enabled_extension_names(&iexts);
+            }
+            let instance = vkr("instance", entry.create_instance(&ici, None))?;
+            if bindlog {
+                let du = ash::ext::debug_utils::Instance::new(&entry, &instance);
+                let mi = vk::DebugUtilsMessengerCreateInfoEXT::default()
+                    .message_severity(vk::DebugUtilsMessageSeverityFlagsEXT::INFO | vk::DebugUtilsMessageSeverityFlagsEXT::VERBOSE | vk::DebugUtilsMessageSeverityFlagsEXT::WARNING | vk::DebugUtilsMessageSeverityFlagsEXT::ERROR)
+                    .message_type(vk::DebugUtilsMessageTypeFlagsEXT::DEVICE_ADDRESS_BINDING)
+                    .pfn_user_callback(Some(binding_report));
+                vkr("messenger", du.create_debug_utils_messenger(&mi, None))?;
+            }
             let phys = *vkr("devices", instance.enumerate_physical_devices())?.first().ok_or("no device")?;
             let props = instance.get_physical_device_properties(phys);
             println!("device: {:?}, driver 0x{:x}", props.device_name_as_c_str().unwrap_or_default(), props.driver_version);
@@ -65,13 +102,17 @@ impl Gpu {
                 .iter()
                 .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE | vk::QueueFlags::SPARSE_BINDING))
                 .ok_or("no graphics+compute+sparse queue family")? as u32;
-            let exts = [ash::ext::external_memory_host::NAME.as_ptr(), ash::khr::external_memory_win32::NAME.as_ptr(), ash::ext::descriptor_buffer::NAME.as_ptr()];
+            let mut exts = vec![ash::ext::external_memory_host::NAME.as_ptr(), ash::khr::external_memory_win32::NAME.as_ptr(), ash::ext::descriptor_buffer::NAME.as_ptr()];
+            if bindlog {
+                exts.push(ash::ext::device_address_binding_report::NAME.as_ptr());
+            }
+            let mut fab = vk::PhysicalDeviceAddressBindingReportFeaturesEXT::default().report_address_binding(bindlog);
             let mut fdb = vk::PhysicalDeviceDescriptorBufferFeaturesEXT::default().descriptor_buffer(true);
             let feats = vk::PhysicalDeviceFeatures::default().sparse_binding(true).sparse_residency_buffer(true);
             let mut f12 = vk::PhysicalDeviceVulkan12Features::default().buffer_device_address(true).buffer_device_address_capture_replay(true);
             let prio = [1.0];
             let qci = [vk::DeviceQueueCreateInfo::default().queue_family_index(fam).queue_priorities(&prio)];
-            let ci = vk::DeviceCreateInfo::default().queue_create_infos(&qci).enabled_extension_names(&exts).enabled_features(&feats).push_next(&mut f12).push_next(&mut fdb);
+            let ci = vk::DeviceCreateInfo::default().queue_create_infos(&qci).enabled_extension_names(&exts).enabled_features(&feats).push_next(&mut f12).push_next(&mut fdb).push_next(&mut fab);
             let dev = vkr("device", instance.create_device(phys, &ci, None))?;
             let queue = dev.get_device_queue(fam, 0);
             let pool = vkr("pool", dev.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(fam), None))?;
@@ -874,6 +915,380 @@ fn probe_span(g: &Gpu) -> R<()> {
     Ok(())
 }
 
+/// Imports `len` bytes at `addr` (a host pointer) as device memory whose capture address is `addr` itself,
+/// and a buffer on it; returns them and the buffer's device address.
+fn import_at(g: &Gpu, addr: usize, len: u64, usage: vk::BufferUsageFlags) -> R<(vk::Buffer, vk::DeviceMemory, u64)> {
+    let host = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
+    unsafe {
+        let mut ext = vk::ExternalMemoryBufferCreateInfo::default().handle_types(host);
+        let b = vkr("buffer", g.dev.create_buffer(&vk::BufferCreateInfo::default().size(len).usage(usage | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS).flags(vk::BufferCreateFlags::DEVICE_ADDRESS_CAPTURE_REPLAY).push_next(&mut ext), None))?;
+        let req = g.dev.get_buffer_memory_requirements(b);
+        let mut hp = vk::MemoryHostPointerPropertiesEXT::default();
+        vkr("host pointer properties", (g.host.fp().get_memory_host_pointer_properties_ext)(g.dev.handle(), host, addr as *const c_void, &mut hp).result())?;
+        let t = (0..g.mem.memory_type_count)
+            .filter(|i| hp.memory_type_bits & req.memory_type_bits & (1 << i) != 0)
+            .max_by_key(|&i| g.mem.memory_types[i as usize].property_flags.contains(vk::MemoryPropertyFlags::HOST_CACHED))
+            .ok_or("no common type")?;
+        let mut imp = vk::ImportMemoryHostPointerInfoEXT::default().handle_type(host).host_pointer(addr as *mut c_void);
+        let mut fl = vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS | vk::MemoryAllocateFlags::DEVICE_ADDRESS_CAPTURE_REPLAY);
+        let mut mc = vk::MemoryOpaqueCaptureAddressAllocateInfo::default().opaque_capture_address(addr as u64);
+        let m = match g.dev.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(len).memory_type_index(t).push_next(&mut imp).push_next(&mut fl).push_next(&mut mc), None) {
+            Ok(m) => m,
+            Err(e) => {
+                g.dev.destroy_buffer(b, None);
+                return Err(format!("import at {addr:#x} with capture address: {e}"));
+            }
+        };
+        vkr("bind", g.dev.bind_buffer_memory(b, m, 0))?;
+        let (_, da) = addresses(g, b);
+        Ok((b, m, da))
+    }
+}
+
+/// 11. The page pool as the title uses it: physical pages (a section) shown as 64 KiB views at scattered title
+/// addresses, each view made GPU-visible at its own address by a host-pointer import whose capture address is
+/// that address (the counterpart of a sparse bind on Linux). Checks identity and aliasing, and times it.
+fn probe_pool(g: &Gpu) -> R<()> {
+    const PAGE: usize = 64 << 10;
+    const BASE: usize = 0x60_0000_0000;
+    let pages = 1024usize;
+    unsafe {
+        // Physical pages: one pagefile section of `pages` pages.
+        let h = CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE | SEC_COMMIT, 0, (pages * PAGE) as u32, std::ptr::null());
+        if h.is_null() {
+            return Err(format!("section: error {}", GetLastError()));
+        }
+        // Views: page i at a scattered address (every other 64 KiB slot, shuffled), as XMemMapPhysicalPages scatters.
+        let slot = |i: usize| BASE + ((i * 7919) % (4 * pages)) * PAGE;
+        let mut views = vec![];
+        let t0 = Instant::now();
+        for i in 0..pages {
+            let a = slot(i);
+            let p = VirtualAlloc2(GetCurrentProcess(), a as *const c_void, PAGE, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, std::ptr::null_mut(), 0);
+            let v = MapViewOfFile3(h, GetCurrentProcess(), a as *const c_void, (i * PAGE) as u64, PAGE, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, std::ptr::null_mut(), 0);
+            if p as usize != a || v.Value as usize != a {
+                return Err(format!("view {i} at {a:#x}: error {}", GetLastError()));
+            }
+            views.push(a);
+        }
+        let cpu = t0.elapsed();
+        // Where the driver puts plain allocations (no capture address), before and during the imports.
+        let plain = |when: &str| -> R<()> {
+            let (b, m, da) = addr_buffer(g, 16 << 20, vk::BufferUsageFlags::TRANSFER_DST, vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
+            println!("pool: a plain 16 MiB device-local buffer {when}: device address {da:#x}");
+            g.dev.destroy_buffer(b, None);
+            g.dev.free_memory(m, None);
+            Ok(())
+        };
+        plain("before the imports")?;
+        let t0 = Instant::now();
+        let mut gpu = vec![];
+        let mut refused = vec![];
+        for (i, &a) in views.iter().enumerate() {
+            match import_at(g, a, PAGE as u64, vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST) {
+                Ok((b, m, da)) => {
+                    if da != a as u64 {
+                        println!("pool: view at {a:#x} got device address {da:#x}: NOT identity");
+                    }
+                    gpu.push((b, m));
+                }
+                Err(_) => refused.push(i),
+            }
+            if i == 8 {
+                plain("after 9 imports")?;
+            }
+        }
+        plain("after all imports")?;
+        if !refused.is_empty() {
+            // Is a refused view's neighbour (the slot just below or above) one already imported?
+            let taken: std::collections::HashSet<usize> = (0..pages).filter(|i| !refused.contains(i)).map(&slot).collect();
+            let below = refused.iter().filter(|&&i| taken.contains(&(slot(i) - PAGE))).count();
+            let above = refused.iter().filter(|&&i| taken.contains(&(slot(i) + PAGE))).count();
+            let at2m = refused.iter().filter(|&&i| (slot(i) + PAGE) % (2 << 20) == 0).count();
+            println!(
+                "pool: {} of {pages} imports refused (first: {:?}); imported neighbour below {below}, above {above}; ending on a 2 MiB boundary {at2m}",
+                refused.len(),
+                refused.iter().take(8).map(|&i| format!("{:#x}", slot(i))).collect::<Vec<_>>()
+            );
+        }
+        let imp = t0.elapsed();
+        println!(
+            "pool: {pages} views of 64 KiB at scattered addresses: Windows views {:.1} us each, imports at their own address {:.1} us each ({} made)",
+            cpu.as_secs_f64() * 1e6 / pages as f64,
+            imp.as_secs_f64() * 1e6 / gpu.len().max(1) as f64,
+            gpu.len()
+        );
+        if !gpu.is_empty() {
+            // A second view of physical page 5 at another address, imported too: GPU write through it, CPU read
+            // through the first view.
+            let alias = BASE + 4 * pages * PAGE + PAGE;
+            let p = VirtualAlloc2(GetCurrentProcess(), alias as *const c_void, PAGE, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, std::ptr::null_mut(), 0);
+            let v = MapViewOfFile3(h, GetCurrentProcess(), alias as *const c_void, (5 * PAGE) as u64, PAGE, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, std::ptr::null_mut(), 0);
+            if p as usize == alias && v.Value as usize == alias {
+                let (b, m, da) = import_at(g, alias, PAGE as u64, vk::BufferUsageFlags::TRANSFER_DST)?;
+                g.run(|cb| g.dev.cmd_fill_buffer(cb, b, 0, PAGE as u64, 0xA11A_5005))?;
+                let seen = (0..PAGE / 4).all(|i| (views[5] as *const u32).add(i).read_volatile() == 0xA11A_5005);
+                println!("pool: alias of page 5 at {alias:#x}: device address {da:#x} (identity {}), GPU write seen through the first view: {seen}", da == alias as u64);
+                g.dev.destroy_buffer(b, None);
+                g.dev.free_memory(m, None);
+                UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: alias as *mut c_void });
+            }
+            // Submission cost with all those allocations alive: an empty submit, and one copy.
+            let (rb, rm, _) = g.readback(PAGE as u64)?;
+            let n = 200;
+            let t0 = Instant::now();
+            for _ in 0..n {
+                g.run(|_| {})?;
+            }
+            let empty = t0.elapsed().as_secs_f64() * 1e6 / n as f64;
+            let t0 = Instant::now();
+            for i in 0..n {
+                let src = gpu[i % gpu.len()].0;
+                g.run(|cb| g.dev.cmd_copy_buffer(cb, src, rb, &[vk::BufferCopy { src_offset: 0, dst_offset: 0, size: PAGE as u64 }]))?;
+            }
+            let copy = t0.elapsed().as_secs_f64() * 1e6 / n as f64;
+            println!("pool: with {} imported allocations alive: empty submit + wait {empty:.0} us, 64 KiB copy + wait {copy:.0} us", gpu.len());
+            g.dev.destroy_buffer(rb, None);
+            g.dev.free_memory(rm, None);
+        }
+        let t0 = Instant::now();
+        for (b, m) in gpu {
+            g.dev.destroy_buffer(b, None);
+            g.dev.free_memory(m, None);
+        }
+        println!("pool: freeing the imports {:.1} us each", t0.elapsed().as_secs_f64() * 1e6 / pages as f64);
+        // One import over a run of views of scattered physical pages (one XMemMapPhysicalPages call).
+        let run = 16usize;
+        let at = 0x68_0000_0000usize;
+        let mut ok = true;
+        for k in 0..run {
+            let a = at + k * PAGE;
+            let p = VirtualAlloc2(GetCurrentProcess(), a as *const c_void, PAGE, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, std::ptr::null_mut(), 0);
+            let v = MapViewOfFile3(h, GetCurrentProcess(), a as *const c_void, (((k * 37) % pages) * PAGE) as u64, PAGE, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, std::ptr::null_mut(), 0);
+            ok &= p as usize == a && v.Value as usize == a;
+        }
+        if ok {
+            match import_at(g, at, (run * PAGE) as u64, vk::BufferUsageFlags::TRANSFER_DST) {
+                Ok((b, m, da)) => {
+                    g.run(|cb| g.dev.cmd_fill_buffer(cb, b, 0, (run * PAGE) as u64, 0x0B0B_0B0B))?;
+                    let seen = (0..run).all(|k| ((at + k * PAGE) as *const u32).read_volatile() == 0x0B0B_0B0B);
+                    println!("pool: one import over {run} views of scattered physical pages: ok at {da:#x}, GPU fill seen in every view: {seen}");
+                    g.dev.destroy_buffer(b, None);
+                    g.dev.free_memory(m, None);
+                }
+                Err(e) => println!("pool: one import over {run} views of scattered physical pages: FAILED: {e}"),
+            }
+        }
+        for k in 0..run {
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: (at + k * PAGE) as *mut c_void });
+        }
+        for a in views {
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: a as *mut c_void });
+        }
+        CloseHandle(h);
+    }
+    Ok(())
+}
+
+/// 12. The granule of capture addresses: two imports of `size` bytes `gap` apart (from a 2 MiB-aligned base).
+fn probe_granule(g: &Gpu) -> R<()> {
+    const BASE: usize = 0x70_0000_0000;
+    unsafe {
+        for (size, gap) in [(64usize << 10, 64usize << 10), (64 << 10, 1 << 20), (64 << 10, 2 << 20), (2 << 20, 2 << 20), (1 << 20, 1 << 20), (64 << 10, 4 << 20)] {
+            let len = gap + size;
+            let p = windows_sys::Win32::System::Memory::VirtualAlloc(BASE as *const c_void, len, MEM_RESERVE | windows_sys::Win32::System::Memory::MEM_COMMIT, PAGE_READWRITE);
+            if p as usize != BASE {
+                return Err(format!("VirtualAlloc at {BASE:#x}: {}", GetLastError()));
+            }
+            let a = import_at(g, BASE, size as u64, vk::BufferUsageFlags::TRANSFER_DST);
+            let b = import_at(g, BASE + gap, size as u64, vk::BufferUsageFlags::TRANSFER_DST);
+            let show = |r: &R<(vk::Buffer, vk::DeviceMemory, u64)>| match r {
+                Ok((_, _, da)) => format!("ok at {da:#x}"),
+                Err(e) => format!("FAILED ({e})"),
+            };
+            println!("granule: two {} KiB imports {} KiB apart: first {}, second {}", size >> 10, gap >> 10, show(&a), show(&b));
+            for (bf, m, _) in [a, b].into_iter().flatten() {
+                g.dev.destroy_buffer(bf, None);
+                g.dev.free_memory(m, None);
+            }
+            VirtualFree(p, 0, MEM_RELEASE);
+        }
+        // Runs of 64 KiB imports over one 4 MiB range, in several orders: which ones are refused?
+        const PAGE: usize = 64 << 10;
+        let n = 64usize;
+        let orders: [(&str, Vec<usize>); 3] = [
+            ("ascending", (0..n).collect()),
+            ("descending", (0..n).rev().collect()),
+            ("odd then even", (0..n).filter(|i| i % 2 == 1).chain((0..n).filter(|i| i % 2 == 0)).collect()),
+        ];
+        for (name, order) in orders {
+            let p = windows_sys::Win32::System::Memory::VirtualAlloc(BASE as *const c_void, n * PAGE, MEM_RESERVE | windows_sys::Win32::System::Memory::MEM_COMMIT, PAGE_READWRITE);
+            if p as usize != BASE {
+                return Err(format!("VirtualAlloc: {}", GetLastError()));
+            }
+            let mut made = vec![];
+            let mut refused = vec![];
+            for i in order {
+                match import_at(g, BASE + i * PAGE, PAGE as u64, vk::BufferUsageFlags::TRANSFER_DST) {
+                    Ok(x) => made.push(x),
+                    Err(_) => refused.push(i),
+                }
+            }
+            println!("granule: 64 KiB pages 0..{n} of a 4 MiB range, {name}: {} made, refused pages {refused:?}", made.len());
+            for (bf, m, _) in made {
+                g.dev.destroy_buffer(bf, None);
+                g.dev.free_memory(m, None);
+            }
+            VirtualFree(p, 0, MEM_RELEASE);
+        }
+    }
+    Ok(())
+}
+
+/// 13. CPU-visible memory bound into a sparse window although the window's memory requirements offer only the
+/// device-local type (out of spec, as `span`): does the driver bind it, and does the GPU read and write it there?
+/// Exported memory (types 4, 3, 2) and a host-pointer import of a section view.
+fn probe_sparse_any(g: &Gpu) -> R<()> {
+    let len = SECTION as u64;
+    let opaque = vk::ExternalMemoryHandleTypeFlags::OPAQUE_WIN32;
+    unsafe {
+        let win = sparse_buffer(g, 64 << 30, 0x40_0000_0000).map_err(|e| format!("sparse window: {e}"))?;
+        let (_, wda) = addresses(g, win);
+        let usage = vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST;
+        let mut eb = vk::ExternalMemoryBufferCreateInfo::default().handle_types(opaque);
+        let plain = vkr("buffer", g.dev.create_buffer(&vk::BufferCreateInfo::default().size(len).usage(usage).push_next(&mut eb), None))?;
+        let preq = g.dev.get_buffer_memory_requirements(plain);
+        g.dev.destroy_buffer(plain, None);
+        let check = |what: &str, m: vk::DeviceMemory, cpu: *mut u32| -> R<()> {
+            let at = 0x1000_0000u64;
+            match g.bind_sparse(win, &[vk::SparseMemoryBind { resource_offset: at, size: len, memory: m, memory_offset: 0, flags: vk::SparseMemoryBindFlags::empty() }]) {
+                Err(e) => println!("sparse-any: {what}: bind FAILED: {e}"),
+                Ok(()) => {
+                    for i in 0..(MIB / 4) as usize {
+                        cpu.add(i).write_volatile(pattern(i));
+                    }
+                    let (rb, rm, p) = g.readback(MIB)?;
+                    g.run(|cb| {
+                        g.dev.cmd_copy_buffer(cb, win, rb, &[vk::BufferCopy { src_offset: at, dst_offset: 0, size: MIB }]);
+                        g.dev.cmd_fill_buffer(cb, win, at + 2 * MIB, MIB, 0x5A5A_A5A5);
+                    })?;
+                    let read = (0..(MIB / 4) as usize).all(|i| p.cast::<u32>().add(i).read_volatile() == pattern(i));
+                    let wrote = (0..(MIB / 4) as usize).all(|i| cpu.add((2 * MIB / 4) as usize + i).read_volatile() == 0x5A5A_A5A5);
+                    println!("sparse-any: {what}: bound at {:#x}; GPU reads the CPU's bytes there: {read}; CPU sees the GPU's fill: {wrote}", wda + at);
+                    g.dev.destroy_buffer(rb, None);
+                    g.dev.free_memory(rm, None);
+                    g.bind_sparse(win, &[vk::SparseMemoryBind { resource_offset: at, size: len, memory: vk::DeviceMemory::null(), memory_offset: 0, flags: vk::SparseMemoryBindFlags::empty() }])?;
+                }
+            }
+            Ok(())
+        };
+        for t in [4u32, 3, 2] {
+            if preq.memory_type_bits & (1 << t) == 0 {
+                continue;
+            }
+            let mut ex = vk::ExportMemoryAllocateInfo::default().handle_types(opaque);
+            let m = vkr("alloc", g.dev.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(len).memory_type_index(t).push_next(&mut ex), None))?;
+            let cpu = vkr("map", g.dev.map_memory(m, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()))?.cast::<u32>();
+            check(&format!("exported type {t} {:?}", g.mem.memory_types[t as usize].property_flags), m, cpu)?;
+            g.dev.unmap_memory(m);
+            g.dev.free_memory(m, None);
+        }
+        let s = Section::new(SECTION, &[VIEW_A])?;
+        match import_host(g, VIEW_A as *mut c_void, len, vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT, u32::MAX, false) {
+            Ok((m, _)) => {
+                check("host import of a section view", m, VIEW_A as *mut u32)?;
+                g.dev.free_memory(m, None);
+            }
+            Err(e) => println!("sparse-any: host import: {e}"),
+        }
+        drop(s);
+        g.dev.destroy_buffer(win, None);
+    }
+    Ok(())
+}
+
+/// 14. The title window as umem makes it on Linux (2^37 bytes, `umem::TITLE_ADDRESS_BITS`) at candidate biases,
+/// first thing after device creation; then where plain allocations land (they must stay out of it).
+fn probe_window(g: &Gpu) -> R<()> {
+    const TITLE_BITS: u32 = 37;
+    for gib in [32u64, 64, 65, 96] {
+        match sparse_buffer(g, gib << 30, 0x40_0000_0000) {
+            Ok(b) => {
+                println!("window: one sparse buffer of {gib} GiB at 0x40_0000_0000: ok at {:#x}", addresses(g, b).1);
+                unsafe { g.dev.destroy_buffer(b, None) };
+            }
+            Err(e) => println!("window: one sparse buffer of {gib} GiB at 0x40_0000_0000: refused: {e}"),
+        }
+    }
+    {
+        let a = sparse_buffer(g, 64 << 30, 0x40_0000_0000);
+        let b = sparse_buffer(g, 64 << 30, 0x50_0000_0000);
+        let show = |r: &Result<vk::Buffer, vk::Result>| match r {
+            Ok(x) => format!("ok at {:#x}", addresses(g, *x).1),
+            Err(e) => format!("refused ({e})"),
+        };
+        println!("window: two 64 GiB windows back to back (2^37 in all) at 0x40_0000_0000: {}, {}", show(&a), show(&b));
+        // While they are held: plain allocations of assorted sizes must land outside them.
+        let mut inside = 0;
+        let mut made = vec![];
+        for i in 0..300u64 {
+            let size = (64 << 10) << (i % 9);
+            let (bf, m, da) = addr_buffer(g, size, vk::BufferUsageFlags::TRANSFER_DST, if i % 2 == 0 { vk::MemoryPropertyFlags::DEVICE_LOCAL } else { vk::MemoryPropertyFlags::HOST_VISIBLE })?;
+            if (0x40_0000_0000..0x60_0000_0000).contains(&da) {
+                inside += 1;
+            }
+            made.push((bf, m));
+        }
+        println!("window: 300 plain allocations (64 KiB..16 MiB) while the windows are held: {inside} inside them");
+        unsafe {
+            for (bf, m) in made {
+                g.dev.destroy_buffer(bf, None);
+                g.dev.free_memory(m, None);
+            }
+            for x in [a, b].into_iter().flatten() {
+                g.dev.destroy_buffer(x, None);
+            }
+        }
+    }
+    let mut kept = vec![];
+    for bias in [0u64, 0x40_0000_0000, 0x80_0000_0000] {
+        match sparse_buffer(g, 1 << TITLE_BITS, bias) {
+            Ok(b) => {
+                let (_, da) = addresses(g, b);
+                println!("window: 2^{TITLE_BITS} bytes at bias {bias:#x}: device address {da:#x} ({})", if da == bias { "as asked" } else { "MOVED" });
+                if da == bias && bias != 0 && kept.is_empty() {
+                    kept.push(b);
+                } else {
+                    unsafe { g.dev.destroy_buffer(b, None) };
+                }
+            }
+            Err(e) => println!("window: 2^{TITLE_BITS} bytes at bias {bias:#x}: refused: {e}"),
+        }
+    }
+    // With a window held: a few hundred plain allocations of assorted sizes must land outside it.
+    let mut inside = 0;
+    let mut made = vec![];
+    for i in 0..300u64 {
+        let size = (64 << 10) << (i % 9);
+        let (b, m, da) = addr_buffer(g, size, vk::BufferUsageFlags::TRANSFER_DST, if i % 2 == 0 { vk::MemoryPropertyFlags::DEVICE_LOCAL } else { vk::MemoryPropertyFlags::HOST_VISIBLE })?;
+        if kept.iter().any(|_| (0x40_0000_0000..0x40_0000_0000 + (1u64 << TITLE_BITS)).contains(&da)) {
+            inside += 1;
+        }
+        made.push((b, m));
+    }
+    println!("window: 300 plain allocations (64 KiB..16 MiB) with the window held: {inside} inside it");
+    unsafe {
+        for (b, m) in made {
+            g.dev.destroy_buffer(b, None);
+            g.dev.free_memory(m, None);
+        }
+        for b in kept {
+            g.dev.destroy_buffer(b, None);
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let want = |p: &str| args.is_empty() || args.iter().any(|a| a == p);
@@ -884,7 +1299,11 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let probes: [(&str, fn(&Gpu) -> R<()>); 10] = [
+    let probes: [(&str, fn(&Gpu) -> R<()>); 14] = [
+        ("window", probe_window),
+        ("sparse-any", probe_sparse_any),
+        ("granule", probe_granule),
+        ("pool", probe_pool),
         ("span", probe_span),
         ("alias", probe_alias),
         ("window-import", probe_window_import),
