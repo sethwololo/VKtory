@@ -291,9 +291,6 @@ to translate or compile new shaders are exempt and reported separately.
     (`VkDescriptorAddressInfoEXT-range-08940`, `-nullDescriptor-08938`), and texel buffers at addresses no buffer
     covers (`VkDescriptorGetInfoEXT-type-12222`, `-12223`).
   - A 128 GiB buffer; the device maximum is 4 GiB (`VkBufferCreateInfo-size-06409`).
-  - Missing usage flags: fill and copy on buffers without the transfer usage (`vkCmdFillBuffer-dstBuffer-00029`,
-    `vkCmdCopyBuffer-srcBuffer-00118`), upload into an image without `TRANSFER_DST`
-    (`vkCmdCopyBufferToImage-dstImage-00177`).
   - Commands: a clear of a BC7 image (`vkCmdClearColorImage-image-00007`), a copy D32S8 to D32 (not size-compatible,
     `vkCmdCopyImage-srcImage-01548`), rendering with width 0 (`VkRenderingInfo-None-08994`), push constants of size 0
     (`vkCmdPushConstants-size-arraylength`).

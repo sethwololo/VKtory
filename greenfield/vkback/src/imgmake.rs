@@ -180,8 +180,9 @@ impl VulkanBackend {
         if !feats.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE) || (uav && !feats.contains(vk::FormatFeatureFlags::STORAGE_IMAGE)) {
             return Ok(None);
         }
-        // Unordered views store to it; ClearUnorderedAccessView clears it as a transfer.
-        let usage = if uav { vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_DST } else { vk::ImageUsageFlags::empty() };
+        // Unordered views store to it; ClearUnorderedAccessView clears it as a transfer. A host.bin
+        // footprint copies into it too, so the destination usage is not conditional on `uav`.
+        let usage = if uav { vk::ImageUsageFlags::STORAGE } else { vk::ImageUsageFlags::empty() };
         let ci = vk::ImageCreateInfo::default()
             .flags(vk::ImageCreateFlags::MUTABLE_FORMAT)
             .image_type(vk::ImageType::TYPE_2D)
@@ -191,7 +192,7 @@ impl VulkanBackend {
             .array_layers(1)
             .samples(vk::SampleCountFlags::TYPE_1)
             .tiling(vk::ImageTiling::LINEAR)
-            .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_SRC | usage)
+            .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST | usage)
             .initial_layout(vk::ImageLayout::PREINITIALIZED);
         unsafe {
             let Ok(image) = self.d.dev.create_image(&ci, None) else { return Ok(None) };
