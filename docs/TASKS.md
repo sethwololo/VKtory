@@ -585,11 +585,6 @@ Route today: console RDNA ISA -> victory-shader -> DXIL -> dxil-spirv -> SPIR-V 
 - **Known:** designed (census of the title's time sources, ~15 time-import wrappers, shots keyed by title frame).
 - **Start:** `docs/learnings/picture-gate.md` (section A).
 
-### Scripted input
-- **Goal:** unattended runs ignore host gamepads; only the keys file drives them.
-- **Known:** XInput pads are read with no focus check (only the keyboard is gated).
-- **Start:** `crates/victory-hle/src/modules/gameinput.rs`.
-
 ### Present overlay as a list of items
 - **Goal:** the compile-progress line becomes the first of several overlay items drawn on the swapchain image
   after the title's output (for example an aim mark for pixel probes).

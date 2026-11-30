@@ -1131,6 +1131,19 @@ pub(crate) fn module() -> HleModule {
 }
 
 /// Host input: XInput pads, the keyboard while our process has focus.
+/// Whether a key script (`VICTORY_KEYS` or `VICTORY_KEYS_FILE`) drives this run: then a host pad
+/// must not steer it (an unattended run's stand-in pad comes from the keys themselves).
+fn scripted_input() -> bool {
+    static ON: LazyLock<bool> = LazyLock::new(|| {
+        scripted_input_from(std::env::var_os("VICTORY_KEYS_FILE").as_deref(), std::env::var_os("VICTORY_KEYS").as_deref())
+    });
+    *ON
+}
+
+fn scripted_input_from(file: Option<&std::ffi::OsStr>, keys: Option<&std::ffi::OsStr>) -> bool {
+    file.is_some_and(|v| !v.is_empty()) || keys.is_some_and(|v| !v.is_empty())
+}
+
 #[cfg(windows)]
 mod host {
     use std::time::{Duration, Instant};
@@ -1197,6 +1210,9 @@ mod host {
 
     impl Source for Host {
         fn pad(&mut self, slot: usize) -> Option<PadState> {
+            if super::scripted_input() {
+                return None;
+            }
             if self.empty_until[slot].is_some_and(|until| Instant::now() < until) {
                 return None;
             }
@@ -1386,6 +1402,15 @@ mod host {
             GetWindowThreadProcessId(GetForegroundWindow(), &mut process);
             process == GetCurrentProcessId()
         }
+    }
+
+    #[test]
+    fn a_key_script_takes_the_pad_away() {
+        use std::ffi::OsStr;
+        assert!(!super::scripted_input_from(None, None));
+        assert!(super::scripted_input_from(Some(OsStr::new("Z:\\run\\keys.txt")), None));
+        assert!(super::scripted_input_from(None, Some(OsStr::new("Enter"))));
+        assert!(!super::scripted_input_from(Some(OsStr::new("")), Some(OsStr::new(""))));
     }
 
     #[test]
