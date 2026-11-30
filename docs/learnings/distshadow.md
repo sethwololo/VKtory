@@ -87,4 +87,8 @@ Agent distshadow, branch greenfield/distshadow (worktree <checkout>). Data:
   (a1b20bc4, e8c96235, the CS_TraceShadowRays_* family, CS_ResolveVBuffer, CS_DefragHeap_ComputeRelocations,
   CS_MultipleScattering), no new failure, no fallback. A first criterion (any EXEC-guarded loop) changed 920; the
   branch must close on VCC and the loop's exit target hold unguarded vector code.
-  Not run: a game run.
+  Game (RX 6800, RADV 26.3.1, prison save, ABAB 3+3, only translate-dir differs, main 3a0b738 vs 086d949; same DXIL as
+  this commit): Execute #13 run median 15.07/15.23/15.23 -> 14.70/14.69/14.67 ms (-0.5 ms: no more lanes spinning to the
+  loop limit), #15 unchanged (7.70-7.86 vs 7.69-7.82), no device loss either arm. A debug count of all-zero BVH node reads
+  in a1b20bc4 (local branch, not in this change) went from ~6.7k per 150 presents at world +35-42 s (LDS pops from slots up to
+  484) to 0; lane-slot pops were already clean.
