@@ -304,6 +304,16 @@ maintainer from reports; the owning or next agent fills in the exact commands.
 - `vk-scopetest`: on-card memory-scope probe (known-wrong). `vk-texdiff`, `vk-restore-test`,
   `vk-store` *(to complete: question + command each)*.
 
+### Wave census: which programs a host wave size breaks (victory translate)
+- **Answers:** for a host of 32- or 64-lane waves, which form each emitted program took (exact half-wave
+  exchange, wave-wide splits, retried forms, approximate local waves) and which host wave size it requires (64 on
+  a 32-lane host: it cannot run there); which kept lane branches per lane, and why.
+- **Command:** `VICTORY_HOST_MAX_WAVE=32 VICTORY_HOST_RDNA=0 victory translate --jobs 6` (as vkback's host:
+  `=64`, `=1`). It reads the dump from `victory.toml`. Read the `waves` and `per-lane` lines of the summary.
+- **Where:** `apps/victory/src/translate.rs` (`Tally::waves`, `per_lane`),
+  `crates/victory-shader/src/emit/mod.rs` (`take_wave_form`). Results: `docs/learnings/windows-nvidia.md`.
+- **Cost and limits:** ~2 min per run on 6 jobs. It counts translations, not what a scene runs.
+
 ### Title memory probes on Windows (winmem-probe)
 - **Answers:** whether title memory can be what umem makes it on Linux, on a Windows Vulkan driver: host-pointer
   import of section views, which capture addresses buffers and memory accept, sparse bind cost, Win32 export

@@ -596,6 +596,15 @@ pub fn emit_with_retries(
 thread_local! {
     /// [`with_wave_wide`]'s choice, for this thread's translations.
     static WAVE_WIDE_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// See [`take_wave_form`].
+    static WAVE_FORM: std::cell::Cell<(&'static str, Option<u32>)> = const { std::cell::Cell::new(("", None)) };
+}
+
+/// The form this thread's last [`emit`] took and the host wave size it requires (`Some(64)` on a
+/// host of 32-lane waves: no form fit, the program cannot run there). For `victory translate`'s
+/// wave census; it changes nothing in the translation.
+pub fn take_wave_form() -> (&'static str, Option<u32>) {
+    WAVE_FORM.replace(("", None))
 }
 
 /// Runs `f` (a translation) with the wave-wide form of a wave64 compute
@@ -641,6 +650,7 @@ pub fn emit(
             let halves = native.wave64 && lower::host_max_wave() == 32;
             match widen(c, native, p, &splits, why) {
                 Ok((shader, wave)) if !(halves && wave == Some(64)) => {
+                    WAVE_FORM.set(("wave-wide scalar splits", wave));
                     if why {
                         eprintln!("SCALAR-SPLITS {} branches taken wave-wide", splits.len());
                     }
@@ -683,6 +693,9 @@ fn emit_forms(
     res: &resource::Resources,
 ) -> Result<HostShader, ShaderError> {
     let original = emit_program(c, native, p, st, io, res);
+    if let Ok((_, wave)) = &original {
+        WAVE_FORM.set(("first form", *wave));
+    }
     // A console wave64 compute program on a host of 32-lane waves that
     // still needs 64 lanes, or whose cross-lane code sits where not every
     // lane runs: once more with its early-outs left out
@@ -699,6 +712,22 @@ fn emit_forms(
     if stuck && native.stage == HwStage::Cs && native.wave64 && lower::host_max_wave() == 32 {
         let why = std::env::var_os("VICTORY_WAVE_WHY").is_some();
         let report = |what: &str, r: &Result<(HostShader, Option<u32>), ShaderError>| {
+            if let Ok((_, wave)) = r
+                && *wave != Some(64)
+            {
+                // (leaked once per distinct form name: a handful, for the census)
+                static NAMES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+                let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+                let name = match names.iter().find(|n| **n == what) {
+                    Some(n) => *n,
+                    None => {
+                        let n: &'static str = Box::leak(what.to_owned().into_boxed_str());
+                        names.push(n);
+                        n
+                    }
+                };
+                WAVE_FORM.set((name, *wave));
+            }
             if why {
                 match r {
                     Ok((_, wave)) => eprintln!("WAVE64-RETRY {what}: wave {wave:?}"),

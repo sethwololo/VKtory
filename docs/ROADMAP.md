@@ -584,10 +584,9 @@ prison cell and the boat start with no loud-fail errors. Performance is mileston
 - **Known:** the title-memory probes are done (`greenfield/tools/winmem-probe`; results in the learnings file):
   exported memory mapped by Windows at the title address, with GPU device address = title address and aliases on
   both sides, works for all three kinds; sparse windows cannot hold CPU-visible memory; one descriptor across
-  allocations reads correctly. Open: (1) how many store shaders the wave64-on-32 lowering refuses; (2) the
-  feature bits inside the extensions the live device enables.
-- **Start:** `crates/victory-shader/src/emit/lower.rs` (`set_host_max_wave`), `greenfield/vkback/translate/`;
-  `greenfield/umem/src/lib.rs` (`Memory::new`, feature chain).
+  allocations reads correctly. The wave census is done: all programs translate for a 32-lane host, and 137
+  compute programs come out wrong or unusable (see "Console wave64 on 32-lane hosts"). Every feature bit the live
+  device uses is on. Phase 0 is complete.
 
 ### Build on Windows
 - **Goal:** `vkback`, `umem`, `translate-dir` and `vk-store` build natively for `x86_64-pc-windows-msvc`;
@@ -642,10 +641,14 @@ prison cell and the boat start with no loud-fail errors. Performance is mileston
 ### Console wave64 on 32-lane hosts
 - **Goal:** compute, mesh and task programs run with console semantics on 32-lane subgroups.
 - **Known:** victory-shader lowers wave64 compute programs onto two host waves of 32 that exchange through LDS
-  (`host_max_wave() == 32`); mesh/task are not covered, and vkback requires 64-lane subgroups
-  (`pipejob.rs` `stage_size`). The host wave size is part of the shader cache key (`host_settings`). The
-  per-host "local waves" fallback changes which lanes share a wave; it is not console behaviour. First
-  validation: the D3D12 on-card tests (wave64, VALU, waterfall), which run natively on Windows.
+  (`host_max_wave() == 32`). The host wave size is part of the shader cache key (`host_settings`).
+  - Wave census over the whole dump: every program emits for a 32-lane host. Mesh, pixel and vertex programs need
+    no particular wave size, so vkback's forced 64-lane mesh/task stages (`pipejob.rs` `stage_size`) only have
+    to go on 32-lane hosts.
+  - Of the 1,166 console wave64 compute programs, 20 still require 64 lanes and 10 take an approximate
+    per-half-wave form (the "local waves" fallbacks change which lanes share a wave: not console behaviour).
+    107 keep lane branches per lane that a 64-lane host takes wave-wide.
+  - First validation: the D3D12 on-card tests (wave64, VALU, waterfall), which run natively on Windows.
 - **Start:** `crates/victory-shader/src/emit/mod.rs` (`host_max_wave`), `lower.rs` (`exchange`),
   `greenfield/vkback/src/pipejob.rs`.
 

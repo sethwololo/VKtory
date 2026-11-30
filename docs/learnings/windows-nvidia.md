@@ -24,7 +24,20 @@ Every number below comes from this machine. Probes: `greenfield/tools/winmem-pro
   descriptor's range must lie inside one buffer); it is what this driver does. Not tested: an access that lands
   in a hole (no allocation at that address). Without sparse residency there is nothing there to read zeros, so
   expect an MMU fault (device lost).
-- The GPU runs only 32-lane subgroups: console wave64 programs need the wave64-on-32 lowering.
+- The GPU runs only 32-lane subgroups. **Every one of the title's 26,180 programs translates for a 32-lane host;
+  137 compute programs (0.5 %) come out wrong or unusable there** (wave census below):
+  - 20 still require 64 lanes and cannot run;
+  - 10 take an approximate per-half-wave form;
+  - 107 keep lane branches per lane that a 64-lane host takes wave-wide.
+
+  All 8,765 mesh, 10,946 pixel and 2,193 vertex wave64 programs need no particular wave size. vkback's forced
+  64-lane mesh/task stages (`pipejob.rs` `stage_size`) are a RADV choice, not a requirement of the
+  translations.
+- Every feature bit the live device uses is on (it enables every feature the driver reports, `umem::Memory::new`
+  `full_features`). `maxSamplerAllocationCount` is 4000; vkback shares samplers by description
+  (`sampler_cache`), so only more than 4000 distinct descriptions would hit it.
+- `cargo build -p victory` without `--features diagnostics` does not compile (`victory-gpu`
+  `descriptor/sync.rs`: module `sent` not declared). Build with the feature, as `tools/build.sh` does.
 
 ## Device capabilities (vulkaninfo, 2026-11-30) - *Solid*
 
@@ -99,3 +112,41 @@ and 34 us each in a call of 1024. The export model needs no binds.
 **Descriptor across allocations (`span`).** Two 64 MiB cached allocations sit back to back at 0x50_0000_0000
 and 0x50_0400_0000. One storage-buffer descriptor (`vkGetDescriptorEXT`, range 128 MiB) is read by a compute
 shader: words across the seam, only in the second allocation, and only in the first. All match.
+
+## Wave census: the title's shaders on a 32-lane host (2026-11-30) - *Solid* (deterministic)
+
+`victory translate` over the whole dump (26,599 containers, 26,180 programs; `--jobs 6`, ~2 min a run), once as
+vkback's host (`VICTORY_HOST_MAX_WAVE=64 VICTORY_HOST_RDNA=1`) and once as this card
+(`VICTORY_HOST_MAX_WAVE=32 VICTORY_HOST_RDNA=0`). The summary's `waves` lines count each emitted program by
+stage, console wave size, the form the translation took (`emit::take_wave_form`) and the host wave size it
+requires. `per-lane` lines count `HostShader::kept_per_lane`.
+
+Every program emits on both hosts. The difference is only in the 1,166 console wave64 compute programs:
+
+| Console wave64 compute programs | 64-lane host | 32-lane host |
+| --- | --- | --- |
+| Need no particular wave size | 636 | 703 |
+| Exact: the first form, two host waves exchanging through LDS | n/a | 162 |
+| Exact: lane branches taken wave-wide (scalar splits) | 290 | 184 |
+| Exact: retried without early-outs / without skips / scalars followed | n/a | 18 / 42 / 22 |
+| Exact: each host wave alone, allocation idiom | n/a | 5 |
+| **Approximate:** each host wave alone, other wave operations | n/a | **10** |
+| **Still require 64 lanes:** cannot run on a 32-lane host | 240 (fine there) | **20** |
+
+Lane branches kept per lane (lanes that skip such a region read old scalars and lose its lane writes: the class
+of the distant-shadow bug):
+- 64-lane host: 21, from the shared causes (descriptors read as data, a lane mask read as data, a waterfall loop).
+- 32-lane host: 128. Besides those 21, 88 are "wave-wide branches in a thread group of several console waves"
+  and 19 are "it needs 64-lane host waves".
+
+Console wave32 compute (1,597), mesh (8,765, all wave64), pixel and vertex programs are the same on both hosts,
+and none requires a wave size beyond what it states.
+
+Not known yet: which of the 137 programs the standard scenes run. vkback counts `kept_per_lane` pipelines
+when it creates them.
+
+## victory-shader tests on the card (2026-11-30) - *Inconclusive* (one run; which tests touched the GPU not split out)
+
+`cargo test -p victory-shader --lib` natively on Windows on this card: 339 passed, 0 failed, 5 ignored, 348 s. On
+Windows the on-card tests (wave64, VALU, waterfall) create a host D3D12 device, here the RTX 4090, instead of
+skipping as on Linux. A few VALU checks are tied to an AMD vendor id (`valu_tests.rs`), so not every check runs here.

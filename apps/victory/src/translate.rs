@@ -69,6 +69,12 @@ struct Tally {
     ms_emitted: usize,
     ms_validated: usize,
     ms_pipelines: usize,
+    /// Emitted programs by stage, console wave size, the form the translation took and the host
+    /// wave size it requires (`emit::take_wave_form`): with `VICTORY_HOST_MAX_WAVE=32`, a required
+    /// 64 is a program that cannot run on that host.
+    waves: BTreeMap<String, usize>,
+    /// Emitted programs whose lane branches stayed per lane (`HostShader::kept_per_lane`), by why.
+    per_lane: BTreeMap<String, usize>,
     /// Reason → programs stopped by it, and the first one.
     failed: BTreeMap<String, (usize, String)>,
     /// With `--list`: one line per program and outcome.
@@ -132,6 +138,12 @@ impl Tally {
         self.ms_pipelines += other.ms_pipelines;
         for (k, n) in other.exports {
             *self.exports.entry(k).or_default() += n;
+        }
+        for (k, n) in other.waves {
+            *self.waves.entry(k).or_default() += n;
+        }
+        for (k, n) in other.per_lane {
+            *self.per_lane.entry(k).or_default() += n;
         }
         self.lines.extend(other.lines);
         for (reason, (n, example)) in other.failed {
@@ -362,6 +374,12 @@ pub fn run(
         "             {} emitted of {} mesh programs; {} validated, {} pipelines",
         t.ms_emitted, t.ms_programs, t.ms_validated, t.ms_pipelines
     );
+    for (k, n) in &t.waves {
+        println!("waves        {n:>6}  {k}");
+    }
+    for (k, n) in &t.per_lane {
+        println!("per-lane     {n:>6}  {k}");
+    }
     if !pairs.is_empty() {
         let host = Host::new(false).map_err(anyhow::Error::msg)?;
         let kept = lock(&kept);
@@ -631,6 +649,13 @@ fn translate_programs(container: &Container, programs: Vec<NativeProgram>, examp
                     *counter(t, p.stage, 0) += 1;
                     match emit::emit_with_retries(container, &p, &program, &s, &i, &r) {
                         Ok(shader) => {
+                            let (form, wave) = emit::take_wave_form();
+                            let form = if form.is_empty() { "other" } else { form };
+                            let key = format!("{:?} wave{} {form} -> host {}", p.stage, if p.wave64 { 64 } else { 32 }, wave.map_or("any".into(), |w| w.to_string()));
+                            *t.waves.entry(key).or_default() += 1;
+                            if let Some(why) = shader.kept_per_lane {
+                                *t.per_lane.entry(format!("{:?}: {why}", p.stage)).or_default() += 1;
+                            }
                             census_line(&label(), &p, &program, &shader);
                             *counter(t, p.stage, 1) += 1;
                             check(shader, t, checks, label);
