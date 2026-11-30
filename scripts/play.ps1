@@ -1,38 +1,83 @@
-# Starts the title with the settings this fork is played with (README.md, "How to run it").
-#   scripts\play.ps1 -Exe <path of your own copy's executable>
-# -Safe         without the newer, faster ways (the first thing to try when something is wrong)
-# -RayTracing   the title's own ray-traced indirect light: lit interiors, about a third slower
-# -Build        target\diag (the default, the build all measurements are of) or target\release
-# -More         other settings: -More @{VICTORY_PANEL='1'}
-# Run it from a normal window, not as administrator: the driver then keeps its shader cache elsewhere.
+# play.ps1 [-Bin <dir>] [-RunSecs N] [-NoAutoPress] [-Extra @{NAME='value'}]: runs the title on vkback on Windows
+# with the standard switch set (tools\play.sh is the Linux counterpart). Each start gets a fresh run folder under
+# VKTORY_RUNS with log.txt (the PE side) and vk.log (vkback).
+#   -RunSecs N      end the run after N seconds (default: no limit, quit the title to end)
+#   -NoAutoPress    do not press Enter (pad A) at start-up; by default it is pressed every 2 s until the world
+#                   shows (>= 1000 draws a frame three samples in a row), then you drive
+#   -Extra          more switches (each VKB_*/UMEM_*/VICTORY_* switch is documented where it is read; the list is
+#                   greenfield\tools\policy\toggles.txt)
+# F9 in the game window marks a moment: a "vkback mark N" line in vk.log and the frame as <run>\shot-markN.png.
+# Not yet: the shader store's warm step (tools/store-warm.sh); the run translates what it meets.
 param(
-    [Parameter(Mandatory)][string]$Exe,
-    [switch]$Safe,
-    [switch]$RayTracing,
-    [ValidateSet('diag', 'release')][string]$Build = 'diag',
-    [hashtable]$More = @{}
+    [string]$Bin,
+    [int]$RunSecs = 0,
+    [switch]$NoAutoPress,
+    [hashtable]$Extra = @{}
 )
-$settings = @{
-    VICTORY_TEXTURE_NO_WAIT = '1'; VICTORY_RELAY = '2'; VICTORY_WIDE_BACK = '1'; VICTORY_CARD_REHASH_RUNS = '1'
-    VICTORY_JOIN_COPIES = '1'; VICTORY_INDIRECT_WINDOW = '1'; VICTORY_RELAY_COPY = '1'; VICTORY_CARD_STEPS = '2'
-    VICTORY_INDIRECT_BATCH = '2'; VICTORY_MAP_THREADS = '1'; VICTORY_TITLE_PRIORITIES = '0'; VICTORY_CARD_AWAKE = '1'
-    VICTORY_SHOW_AFTER = '1'; VICTORY_AMBIENT = '0.8'; VICTORY_D3D12_DRED = 'light'; VICTORY_SKIP_PIPELINES = 'none'
-}
-if ($Safe) {
-    $settings.VICTORY_UNDER_WIDE = '0'; $settings.VICTORY_LAND_ECHO = '0'
-} else {
-    $settings.VICTORY_THIN = '1'; $settings.VICTORY_JOIN_PARTS = '8'; $settings.VICTORY_UPLOAD_AHEAD = '1'
-}
-if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
-foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
+. (Join-Path $PSScriptRoot 'lib.ps1')
+$B = if ($Bin) { $Bin } else { $VKTORY_BIN }
+Assert-Path (Join-Path $B 'victory.exe') 'victory.exe (scripts\build.ps1)'
+Assert-Path (Join-Path $B 'vkback_unix.dll') 'vkback_unix.dll (scripts\build.ps1)'
+Assert-Path (Join-Path $B 'translate-dir.exe') 'translate-dir.exe (scripts\build.ps1)'
+Assert-Path (Join-Path $B 'rect-gs.exe') 'rect-gs.exe (scripts\build.ps1)'
+$Exe = Join-Path $VKTORY_GAME_DIR $VKTORY_TITLE_EXE
+Assert-Path $Exe 'the title executable (VKTORY_GAME_DIR, VKTORY_TITLE_EXE)'
 
-$victory = Join-Path $PSScriptRoot "..\target\$Build\victory.exe"
-if (-not (Test-Path $victory)) { Write-Host "No $victory. Build it first (README.md)."; return }
-if (-not (Test-Path $Exe)) { Write-Host "No $Exe."; return }
-# (Other settings left over in this window go; where your files are stays.)
-$paths = 'VICTORY_CONFIG', 'VICTORY_GAME_DIR', 'VICTORY_CACHE_DIR', 'VICTORY_DATA_DIR'
-Get-ChildItem Env:VICTORY_* | Where-Object { $_.Name -notin $paths } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+$D = Join-Path $VKTORY_RUNS (Get-Date -Format 'yyyyMMdd-HHmmss')
+New-Item -ItemType Directory -Force $D | Out-Null
+Copy-Item (Join-Path $B 'commit.txt') (Join-Path $D 'build.txt') -ErrorAction SilentlyContinue
+
+# Switches left in this window from an earlier run or the D3D12-era script go; where your files are stays.
+$keep = 'VICTORY_CONFIG', 'VICTORY_GAME_DIR', 'VICTORY_CACHE_DIR', 'VICTORY_DATA_DIR', 'VICTORY_BCPACK_TABLES'
+Get-ChildItem Env:VICTORY_*, Env:VKB_*, Env:UMEM_* -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin $keep } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+
+# The switches a run needs. Paths must be absolute: the title runs with another working directory.
+$probe = if ($env:VKB_DXIL_PROBE) { $env:VKB_DXIL_PROBE } else { Join-Path $VKTORY_DATA 'vkback\dxil-probe.exe' }
+Assert-Path $probe 'dxil-probe.exe (scripts\build-dxil-probe.ps1)'
+$settings = @{
+    VICTORY_UMEM_SO = (Join-Path $B 'vkback_unix.dll')
+    VKB_TRANSLATE_DIR = (Join-Path $B 'translate-dir.exe')
+    VKB_DXIL_PROBE = $probe
+    VICTORY_SHADER_LOOP_LIMIT = '4096'
+    VKB_LIVE_DIR = (Join-Path $D 'vk')
+    VKB_LIVE_LOG = (Join-Path $D 'vk.log')
+    VKB_LIVE_SHOT = (Join-Path $D 'shot')
+    VKB_STATS = '1'
+    VICTORY_KEYS_FILE = (Join-Path $D 'keys.txt')
+}
+$config = Join-Path $VKTORY_ROOT 'victory.toml'
+if (-not $env:VICTORY_CONFIG -and (Test-Path $config)) { $settings.VICTORY_CONFIG = $config }
+foreach ($k in $Extra.Keys) { $settings[$k] = $Extra[$k] }
 foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
-$Exe = (Resolve-Path $Exe).Path
-Push-Location (Join-Path $PSScriptRoot '..')   # victory.toml is looked for here
-try { & $victory run $Exe --execute } finally { Pop-Location }
+New-Item -ItemType File -Force (Join-Path $D 'keys.txt') | Out-Null
+
+$log = Join-Path $D 'log.txt'
+Write-Host "run folder $D (build $(Get-Content (Join-Path $B 'commit.txt') -ErrorAction SilentlyContinue))"
+$p = Start-Process -FilePath (Join-Path $B 'victory.exe') -ArgumentList @('run', "`"$Exe`"", '--execute') -WorkingDirectory $VKTORY_ROOT `
+    -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError (Join-Path $D 'stderr.txt')
+$null = $p.Handle
+
+# Enter (pad A) every 2 s until the world shows (as tools/play.sh's autopress).
+$press = $null
+if (-not $NoAutoPress) {
+    $press = Start-Job -ArgumentList $log, (Join-Path $D 'keys.txt'), $p.Id -ScriptBlock {
+        param($log, $keys, $id)
+        Start-Sleep -Seconds 5
+        while (Get-Process -Id $id -ErrorAction SilentlyContinue) {
+            Add-Content -Path $keys -Value 'Enter'
+            $draws = Select-String -Path $log -Pattern ' (\d+) draws/frame' -AllMatches -ErrorAction SilentlyContinue |
+                ForEach-Object { $_.Matches } | ForEach-Object { [int]$_.Groups[1].Value } | Select-Object -Last 3
+            if (@($draws | Where-Object { $_ -ge 1000 }).Count -ge 3) { "autopress: in the world at $(Get-Date -Format T)"; return }
+            Start-Sleep -Seconds 2
+        }
+    }
+}
+if ($RunSecs -gt 0) {
+    if (-not $p.WaitForExit($RunSecs * 1000)) { Stop-Process -Id $p.Id -Force; $p.WaitForExit() }
+} else {
+    $p.WaitForExit()
+}
+if ($press) { Receive-Job $press -Wait -AutoRemoveJob | Set-Content (Join-Path $D 'autopress.txt') }
+# On a line of its own: a killed run leaves the last log line cut.
+Add-Content -Path $log -Value "`nEXIT $($p.ExitCode)"
+Write-Host "exit $($p.ExitCode): $log, $(Join-Path $D 'vk.log')"
