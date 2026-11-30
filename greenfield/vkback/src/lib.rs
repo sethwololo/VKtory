@@ -3801,14 +3801,9 @@ impl Backend for VulkanBackend {
             _ => vk::Extent3D { width: i.desc.width as u32, height: i.desc.height.max(1), depth: 1 },
         };
         let (Some(&d), Some(&s)) = (self.images.get(&dst), self.images.get(&src)) else { self.fail("CopyResource of unknown resources", || format!("{dst:#x} <- {src:#x}")); return; };
-        if d.depth != s.depth {
-            // Depth with colour: each mip and layer of the depth plane through a buffer (copysub.rs).
-            for n in 0..d.mips.min(s.mips) * d.layers.min(s.layers) {
-                let (m, l) = (n % d.mips.min(s.mips), n / d.mips.min(s.mips));
-                let e = ext(&s);
-                let r = vk::ImageCopy::default().src_subresource(copysub::sub_layers(s.fmt, s.mips, s.layers, l * s.mips + m)).dst_subresource(copysub::sub_layers(d.fmt, d.mips, d.layers, l * d.mips + m)).extent(vk::Extent3D { width: (e.width >> m).max(1), height: (e.height >> m).max(1), depth: (e.depth >> m).max(1) });
-                self.copy_image_region(cb, &s, &d, r);
-            }
+        if d.depth != s.depth || (d.depth && d.fmt != s.fmt) {
+            // Depth with colour, or two depth formats: plane by plane through a buffer (copysub.rs).
+            self.copy_planes(cb, &s, &d, ext(&s));
             self.dirty = true;
             self.sync_op(|| format!("copy resource {dst:#x} <- {src:#x}"));
             return;

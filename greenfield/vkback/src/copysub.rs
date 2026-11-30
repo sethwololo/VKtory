@@ -101,6 +101,21 @@ impl VulkanBackend {
     /// One image-to-image region: vkCmdCopyImage, or through a buffer when it pairs a depth or stencil
     /// plane with a colour image (`ds_colour_copy`); a pair of unequal texels is not copied (counted).
     pub(crate) fn copy_image_region(&mut self, cb: vk::CommandBuffer, s: &crate::Img, d: &crate::Img, r: vk::ImageCopy) {
+        if s.depth && d.depth && s.fmt != d.fmt {
+            // Two depth formats (D32S8 and D32; on NVIDIA every console D16S8 is D32S8, host.rs): plain
+            // vkCmdCopyImage forbids it (VUID-vkCmdCopyImage-srcImage-01548) and NVIDIA wrote past the
+            // destination's end (WRITE_INVALID right after a 15 MiB image, run 200053). The plane through a
+            // buffer, in each image's own texels, as a depth-colour pair.
+            let (sa, da) = (r.src_subresource.aspect_mask, r.dst_subresource.aspect_mask);
+            match (plane_texel_bytes(s.fmt, sa), plane_texel_bytes(d.fmt, da)) {
+                (Some(a), Some(b)) if a == b && sa == da => {
+                    self.note("depth copy between two depth formats (through a buffer)", || format!("{:?} -> {:?} {sa:?}", s.fmt, d.fmt));
+                    self.ds_colour_copy(cb, s.image, d.image, r, a);
+                }
+                (a, b) => self.note("depth copy between two depth formats of unequal planes (not copied)", || format!("{:?} {sa:?} ({a:?} bytes) -> {:?} {da:?} ({b:?} bytes)", s.fmt, d.fmt)),
+            }
+            return;
+        }
         if s.depth == d.depth {
             unsafe { self.vk.cmd_copy_image(cb, s.image, vk::ImageLayout::GENERAL, d.image, vk::ImageLayout::GENERAL, &[r]) };
             return;
@@ -108,6 +123,21 @@ impl VulkanBackend {
         match ds_colour_pair(s.fmt, r.src_subresource.aspect_mask, s.bpp, d.fmt, r.dst_subresource.aspect_mask, d.bpp) {
             Ok(bytes) => self.ds_colour_copy(cb, s.image, d.image, r, bytes),
             Err(e) => self.note("depth-colour copy of unequal texels (not copied)", || e),
+        }
+    }
+
+    /// CopyResource between a depth image and a colour image, or two depth formats: each mip and layer of
+    /// each plane both have (stencil only where both have it), one region each ([`Self::copy_image_region`]).
+    /// `e`: the source's extent at mip 0.
+    pub(crate) fn copy_planes(&mut self, cb: vk::CommandBuffer, s: &crate::Img, d: &crate::Img, e: vk::Extent3D) {
+        let planes = if d.depth && s.depth && fmt::has_stencil(d.fmt) && fmt::has_stencil(s.fmt) { 2 } else { 1 };
+        let (mips, layers) = (d.mips.min(s.mips), d.layers.min(s.layers));
+        for n in 0..mips * layers * planes {
+            let (p, k) = (n / (mips * layers), n % (mips * layers));
+            let (m, l) = (k % mips, k / mips);
+            let sub = |i: &crate::Img| sub_layers(i.fmt, i.mips, i.layers, p * i.mips * i.layers + l * i.mips + m);
+            let r = vk::ImageCopy::default().src_subresource(sub(s)).dst_subresource(sub(d)).extent(vk::Extent3D { width: (e.width >> m).max(1), height: (e.height >> m).max(1), depth: (e.depth >> m).max(1) });
+            self.copy_image_region(cb, s, d, r);
         }
     }
 
