@@ -284,6 +284,16 @@ disabled itself here (internal error) and then crashed; it is no help with descr
   title window (2^37). Some program wrote through a wild pointer; which one is not known. Candidates, none
   measured: the five compute programs that do not run here (three need 64 lanes, two do not translate for a
   32-lane host) leaving data other programs read, and the programs kept per lane ("lane writes lost").
+- **Where the driver puts vkback's own objects** (`UMEM_BINDLOG`, run 195652; 62,310 `va` lines): GPU addresses
+  0x60_0000_0000-0x66_xxxx_xxxx, between the title windows (0x40-0x60_0000_0000) and the pool window
+  (0x80_0000_0000); arena images are bound and unbound there by the thousand (7,346 unbinds in 0x65xx_xxxx_xxxx
+  alone). Small buffers and memory sit below 4 GiB. The two `WRITE_INVALID` faults above (GPU 0x64_6170_0000, run
+  192512; 0x65_18d1_0000, run 195144, translator 11) fall in that range: writes into vkback's own images or
+  buffers that were gone or that the write ran past, not wild title pointers. The vk.log of those runs counts
+  "image destroyed or superseded while descriptors show it"; not tied to the faults yet (the bind log was off).
+- Run 195652 (bind log on) lost the device at the same point (present 862) another way: `READ_INVALID` at GPU
+  0x11eab6000 and `INSTRUCTION_POINTER_FAULT` at 0x2016fba10, addresses the driver reports no binding for (its
+  internal memory: shader code, heaps). Run 183008 had `READ_INVALID` at 0x11e4f6000 at the same point.
 - Two other Windows + NVIDIA efforts, for comparison (read 2026-11-30): readmet3xt-lab/foxhound runs the title
   through host D3D12 on RTX; its victory-shader has `with_pair_meetings` (the two host waves of each console
   wave meet on their own in a group of several console waves), which this tree lacks and which the refusal
