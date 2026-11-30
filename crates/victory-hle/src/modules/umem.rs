@@ -442,8 +442,8 @@ fn create_pool(c: &Client) -> Option<PagePool> {
 }
 
 /// Address space of ours for the pool's window, above the title's 40 bits where the host allows. On
-/// Windows itself: a placeholder (umem maps views into it) at 2^39, where umem's windows can still hold it
-/// (NVIDIA: bias + address under 1 TiB, umem `BIAS_REQUEST`).
+/// Windows itself: a placeholder (umem maps views into it) at `codes::NATIVE_POOL_WINDOW`, whose sparse
+/// windows umem made at start (codes.rs says why).
 fn reserve_window(len: usize) -> Option<usize> {
     if super::hostmem::native() {
         return reserve_window_native(len);
@@ -478,25 +478,19 @@ fn reserve_window(len: usize) -> Option<usize> {
 }
 
 fn reserve_window_native(len: usize) -> Option<usize> {
-    use windows_sys::Win32::System::Memory::{
-        MEM_ADDRESS_REQUIREMENTS, MEM_EXTENDED_PARAMETER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, MemExtendedParameterAddressRequirements,
-        PAGE_NOACCESS, VirtualAlloc2,
-    };
+    use windows_sys::Win32::System::Memory::{MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, VirtualAlloc2};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    let mut requirements = MEM_ADDRESS_REQUIREMENTS {
-        LowestStartingAddress: (1usize << 39) as *mut c_void,
-        HighestEndingAddress: ((3usize << 38) - 1) as *mut c_void,
-        Alignment: 0,
-    };
-    let mut parameter = MEM_EXTENDED_PARAMETER::default();
-    parameter.Anonymous1._bitfield = MemExtendedParameterAddressRequirements as u64;
-    parameter.Anonymous2.Pointer = (&raw mut requirements).cast();
-    // SAFETY: a plain placeholder reservation; the parameter outlives the call.
+    let want = codes::NATIVE_POOL_WINDOW as usize;
+    if len as u64 > codes::NATIVE_POOL_WINDOW_LEN {
+        tracing::warn!(len, "umem: the page pool's window is longer than the windows made for it (codes.rs)");
+        return None;
+    }
+    // SAFETY: a plain placeholder reservation at the agreed address.
     let at = unsafe {
-        VirtualAlloc2(GetCurrentProcess(), std::ptr::null(), len, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, &mut parameter, 1)
+        VirtualAlloc2(GetCurrentProcess(), want as *const c_void, len, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, std::ptr::null_mut(), 0)
     } as usize;
-    if at == 0 {
-        tracing::warn!(error = %std::io::Error::last_os_error(), "umem: no address space at 2^39 for the page pool's window");
+    if at != want {
+        tracing::warn!(error = %std::io::Error::last_os_error(), at = format_args!("{want:#x}"), "umem: the page pool's window's address is taken");
         return None;
     }
     Some(at)

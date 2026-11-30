@@ -442,3 +442,24 @@ fn gpu_only_pool_view_has_no_cpu_mapping_and_reads_through_backing() {
     h.mem.unview(gpu, 64 * KIB).unwrap();
     h.mem.destroy_pool(pool).unwrap();
 }
+
+/// A view of 100 MiB across three 64 MiB pool chunks, from 47 MiB into the first, as the title's first big
+/// physical-page view (Windows run 20261130-175254: the last 64 KiB page was refused).
+#[test]
+fn pool_view_across_three_chunks() {
+    let h = harness(small_cfg());
+    for kind in KINDS {
+        println!("  kind {kind:?}");
+        let w = window(256 * MIB);
+        let pool = h.mem.create_pool(kind, GIB, 64 * MIB).unwrap();
+        let offset = 12 * 64 * MIB + 47 * MIB;
+        h.mem.pool_view(pool, offset, 100 * MIB, w).unwrap();
+        unsafe {
+            wr(w, 1);
+            wr(w + 100 * MIB as usize - 4, 2);
+            assert_eq!((rd(w), rd(w + 100 * MIB as usize - 4)), (1, 2));
+        }
+        h.mem.unview(w, 100 * MIB).unwrap();
+        h.mem.destroy_pool(pool).unwrap();
+    }
+}

@@ -50,6 +50,17 @@ fn os_err() -> Error {
     Error::Os(std::io::Error::last_os_error())
 }
 
+/// The last OS error with what umem was doing and what lies at `p` (rule 9: full context; it travels as the
+/// error's text to the caller's log, `last_error`).
+fn os_err_at(what: &str, p: usize) -> Error {
+    let e = std::io::Error::last_os_error();
+    let there = query(p).map_or_else(
+        || "nothing readable".to_string(),
+        |m| format!("region [{:#x}, +{:#x}) of allocation {:#x}: state {:#x}, type {:#x}, protect {:#x}, allocation protect {:#x}", m.BaseAddress as usize, m.RegionSize, m.AllocationBase as usize, m.State, m.Type, m.Protect, m.AllocationProtect),
+    );
+    Error::Os(std::io::Error::new(e.kind(), format!("{what} at {p:#x}: {e} ({there})")))
+}
+
 fn off_granule(v: u64) -> bool {
     v % MAP_GRANULE != 0
 }
@@ -74,13 +85,24 @@ fn allocation_at(a: usize) -> Option<(usize, usize, MEMORY_BASIC_INFORMATION)> {
     Some((if first.State == MEM_FREE { first.BaseAddress as usize } else { base }, end, first))
 }
 
+/// What each grid page shows: page address -> (chunk handle, offset). Under its lock every grid change is made,
+/// so a check and the mapping that follows it are one step. A page asked to show again what it shows already is
+/// left alone: replacing a view is an unmap and a map, and in between an access faults, where Linux's MAP_FIXED
+/// replaces at once. Two threads showing one page of the HLE's pool window at the same moment did exactly that
+/// (Windows run 20261130-180842: DirectStorage's writes faulted there).
+static GRID: std::sync::Mutex<std::collections::BTreeMap<usize, (Handle, u64)>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn grid() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<usize, (Handle, u64)>> {
+    GRID.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Makes the 64 KiB page at `p` exactly one placeholder of its own (the grid, module doc): a grid view
 /// there is unmapped (its placeholder kept), a bigger placeholder is split. Errors on anything else: free
 /// address space, committed private memory, or a view that is not one grid page (not umem's).
 unsafe fn grid_placeholder(p: usize) -> Result<()> {
     let g = MAP_GRANULE as usize;
     loop {
-        let Some((base, top, m)) = allocation_at(p) else { return Err(os_err()) };
+        let Some((base, top, m)) = allocation_at(p) else { return Err(os_err_at("VirtualQuery", p)) };
         if m.State == MEM_FREE {
             return Err(Error::Invalid("windows: title range has no placeholder (free address space)"));
         }
@@ -89,7 +111,7 @@ unsafe fn grid_placeholder(p: usize) -> Result<()> {
                 return Err(Error::Invalid("windows: a view that is not one 64 KiB grid page lies there (not umem's)"));
             }
             if unsafe { UnmapViewOfFile2(GetCurrentProcess(), MEMORY_MAPPED_VIEW_ADDRESS { Value: base as *mut c_void }, MEM_PRESERVE_PLACEHOLDER) } == 0 {
-                return Err(os_err());
+                return Err(os_err_at("UnmapViewOfFile2 (grid view)", p));
             }
             continue;
         }
@@ -101,7 +123,8 @@ unsafe fn grid_placeholder(p: usize) -> Result<()> {
         }
         // Split the page off its placeholder (into up to three).
         if unsafe { VirtualFree(p as *mut c_void, g, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) } == 0 {
-            return Err(os_err());
+            // (A reservation that is no placeholder refuses this.)
+            return Err(os_err_at(&format!("splitting the page off [{base:#x}, {top:#x})"), p));
         }
     }
 }
@@ -116,24 +139,33 @@ pub(crate) unsafe fn map_shared(h: Handle, off: u64, len: u64, at: usize, prot: 
     }
     let g = MAP_GRANULE as usize;
     let mut done = 0usize;
+    let mut table = grid();
     let res = (|| {
         while done < len as usize {
             let p = at + done;
+            let want = (h, off + done as u64);
+            if table.get(&p) == Some(&want) && query(p).is_some_and(|m| m.Type == MEM_MAPPED) {
+                done += g;
+                continue;
+            }
             unsafe { grid_placeholder(p)? };
+            table.remove(&p);
             let v = unsafe {
                 MapViewOfFile3(h as HANDLE, GetCurrentProcess(), p as *const c_void, off + done as u64, g, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, std::ptr::null_mut(), 0)
             };
             if v.Value as usize != p {
-                return Err(os_err());
+                return Err(os_err_at(&format!("MapViewOfFile3 (offset {:#x})", off + done as u64), p));
             }
+            table.insert(p, want);
             done += g;
         }
         Ok(())
     })();
     if let Err(e) = res {
-        unsafe { map_none(at, done as u64) };
+        unmap_grid(&mut table, at, done as u64);
         return Err(e);
     }
+    drop(table);
     if prot != Prot::ReadWrite {
         unsafe { protect(at, len as usize, prot)? };
     }
@@ -144,13 +176,20 @@ pub(crate) unsafe fn map_shared(h: Handle, off: u64, len: u64, at: usize, prot: 
 /// Anything else mapped there (not umem's) stays and is reported.
 pub(crate) unsafe fn map_none(at: usize, len: u64) {
     let _t = crate::span!("sys map_none");
+    unmap_grid(&mut grid(), at, len);
+}
+
+/// [`map_none`] under the grid's lock.
+fn unmap_grid(table: &mut std::collections::BTreeMap<usize, (Handle, u64)>, at: usize, len: u64) {
     let g = MAP_GRANULE as usize;
     let mut p = at - at % g;
     while p < at + len as usize {
+        table.remove(&p);
         if let Some(m) = query(p) {
             if m.Type == MEM_MAPPED {
                 let base = m.AllocationBase as usize;
                 if base == p && allocation_at(p).is_some_and(|(_, top, _)| top == p + g) {
+                    // SAFETY: a grid view of ours, back to its placeholder.
                     unsafe { UnmapViewOfFile2(GetCurrentProcess(), MEMORY_MAPPED_VIEW_ADDRESS { Value: base as *mut c_void }, MEM_PRESERVE_PLACEHOLDER) };
                 } else {
                     crate::warn(&format!("umem: map_none at {p:#x}: a view that is not one grid page, left mapped"));

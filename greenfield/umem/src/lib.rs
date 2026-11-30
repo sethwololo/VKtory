@@ -537,6 +537,7 @@ impl Memory {
                 let mut interlock = vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT::default();
                 let mut depth_clip = vk::PhysicalDeviceDepthClipEnableFeaturesEXT::default();
                 let mut border = vk::PhysicalDeviceCustomBorderColorFeaturesEXT::default();
+                let mut fault = vk::PhysicalDeviceFaultFeaturesEXT::default();
                 let mut exts = exts.clone();
                 let mut g2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut g11).push_next(&mut g12).push_next(&mut g13);
                 if has(ash::ext::mesh_shader::NAME) { exts.push(ash::ext::mesh_shader::NAME.as_ptr()); g2 = g2.push_next(&mut mesh); }
@@ -565,6 +566,9 @@ impl Memory {
                 // Border colours other than the three standard ones (heap samplers' BorderColor), as vkd3d-proton
                 // (resource.c:8505-8540, without format).
                 if has(ash::ext::custom_border_color::NAME) { exts.push(ash::ext::custom_border_color::NAME.as_ptr()); g2 = g2.push_next(&mut border); }
+                // What the device says of a device loss (vkback host.rs `report_fault`): on NVIDIA a GPU read at an
+                // address nothing is bound to loses the device, where RADV logs a VM fault and goes on.
+                if has(ash::ext::device_fault::NAME) { exts.push(ash::ext::device_fault::NAME.as_ptr()); g2 = g2.push_next(&mut fault); }
                 // Every queried feature stays on, robustBufferAccess included: robustBufferAccess2 requires it
                 // (VUID-VkPhysicalDeviceRobustness2FeaturesEXT-robustBufferAccess2-04000), and vkd3d-proton
                 // enables both (device.c:2625 requires robustness2; it never turns robustBufferAccess off).
@@ -1080,6 +1084,19 @@ impl Memory {
         if start as u64 + len > 1 << TITLE_ADDRESS_BITS && !st.in_host(start, len) {
             crate::loud::fail("mapping past the end of the title window (shaders read 0 there)", || format!("umem: {start:#x}+{len:#x}, the window ends at {:#x}", 1u64 << TITLE_ADDRESS_BITS));
         }
+    }
+
+    /// Makes the sparse windows that hold `[start, start + len)` now (they are otherwise made at the first
+    /// mapping there): a range the caller will map into later, held before the driver places anything of its
+    /// own at those device addresses (Windows; vkback-unix's init for the HLE's pool window).
+    pub fn reserve_windows(&self, start: u64, len: u64) -> Result<()> {
+        let mut st = self.lock_state();
+        let mut idx = start >> WIN_SHIFT;
+        while idx << WIN_SHIFT < start + len {
+            self.window(&mut st, idx)?;
+            idx += 1;
+        }
+        Ok(())
     }
 
     /// The title window: the sparse windows that hold every title address below `1 <<

@@ -50,6 +50,11 @@ fn onto_the_card(at: usize, len: usize) {
         return;
     }
     let done = GPU_MEMORY.get().is_some_and(|commit| commit(at, len));
+    // Windows itself: the arena is a placeholder ([`reserve`]); what umem did not take becomes in place the
+    // committed, write-watched memory it was before the port.
+    if !done && !crate::unixgate::under_wine() && !commit_placeholder(at, len) {
+        tracing::error!(at = format_args!("{at:#x}"), bytes = len, error = %std::io::Error::last_os_error(), "an arena of lists' uploads could not be made memory at all");
+    }
     if !done {
         let n = NOT_ON_THE_CARD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         tracing::error!(at = format_args!("{at:#x}"), bytes = len, arenas = n, hook = GPU_MEMORY.get().is_some(), "an arena of lists' uploads is not the card's memory: vkback's shaders read zeros there");
@@ -111,9 +116,23 @@ fn gap(taken: &[bool], n: usize) -> Option<usize> {
     None
 }
 
+/// The placeholder `[at, at + len)` ([`reserve`] on Windows itself) as committed, write-watched, read-write
+/// memory, in place.
+fn commit_placeholder(at: usize, len: usize) -> bool {
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc2};
+    const MEM_WRITE_WATCH: u32 = 0x20_0000;
+    // SAFETY: our own placeholder, replaced whole.
+    let p = unsafe {
+        VirtualAlloc2(std::ptr::null_mut(), at as *const _, len, MEM_RESERVE | MEM_COMMIT | MEM_REPLACE_PLACEHOLDER | MEM_WRITE_WATCH, PAGE_READWRITE, std::ptr::null_mut(), 0)
+    };
+    p as usize == at
+}
+
 /// Fresh zeroed memory in [4 GiB, 2^37) (title memory the GPU reaches by
 /// address, `TITLE_ADDRESS_BITS`), write-watched as the title's own pools
-/// are (copies then take only written pages).
+/// are (copies then take only written pages). On Windows itself a placeholder: umem maps its views into it
+/// ([`onto_the_card`]; Windows replaces only placeholders), and what umem does not take becomes committed
+/// memory there.
 pub(crate) fn reserve(len: usize) -> Option<usize> {
     use windows_sys::Win32::System::Memory::{
         MEM_ADDRESS_REQUIREMENTS, MEM_COMMIT, MEM_EXTENDED_PARAMETER, MEM_RESERVE, MemExtendedParameterAddressRequirements,
@@ -130,13 +149,17 @@ pub(crate) fn reserve(len: usize) -> Option<usize> {
     parameter.Anonymous2.Pointer = (&raw mut requirements).cast();
     // SAFETY: a fresh allocation; the parameter points at `requirements`,
     // which outlives the call.
+    let native = !crate::unixgate::under_wine() && cfg!(feature = "diagnostics");
+    const MEM_RESERVE_PLACEHOLDER: u32 = 0x4_0000;
+    const PAGE_NOACCESS: u32 = 1;
+    let (kind, protect) = if native { (MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS) } else { (MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE) };
     let at = unsafe {
         VirtualAlloc2(
             std::ptr::null_mut(),
             std::ptr::null(),
             len,
-            MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH,
-            PAGE_READWRITE,
+            kind,
+            protect,
             &mut parameter,
             1,
         )

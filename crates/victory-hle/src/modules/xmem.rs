@@ -157,7 +157,10 @@ pub extern "system" fn XMemVirtualAlloc(
     }
     // Windows itself: a reservation umem is to back is a placeholder first, umem maps its views into it,
     // and what umem does not take becomes in place what was asked (hostmem.rs). Under Wine: as asked.
-    let grid = constrained && !placeholder && super::hostmem::native();
+    // (Not a placeholder the title asks for itself, MEM_RESERVE_PLACEHOLDER without the 64 KiB page bits: it
+    // splits and maps views into it, so it stays a placeholder. Run 20261130-175724: turned into an ordinary
+    // reservation, the title's views there were refused.)
+    let grid = constrained && !placeholder && kind & MEM_RESERVE_PLACEHOLDER == 0 && super::hostmem::native();
     let (call_kind, call_protect) = if grid { (MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS) } else { (kind, protect) };
     // SAFETY: the title's own arguments, cleaned of console bits; the
     // parameter points at `requirements`, which outlives the call.
@@ -2265,6 +2268,15 @@ fn show_pool(base: usize, len: usize, offset: u64) -> bool {
         // cover: Windows replaces only placeholders), read-write at once.
         super::viewspace::shown(base, len, offset);
         if !super::umem::pool_show(offset, len, base) {
+            // What lies at the range's two ends (a placeholder and an ordinary reservation look alike to
+            // VirtualQuery: the allocation they belong to tells them apart).
+            let at = |a: usize| {
+                let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+                // SAFETY: a query of our own address space.
+                unsafe { windows_sys::Win32::System::Memory::VirtualQuery(a as *const c_void, &mut m, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) };
+                format!("{a:#x}: allocation {:#x} region [{:#x}, +{:#x}) state {:#x} type {:#x}", m.AllocationBase as usize, m.BaseAddress as usize, m.RegionSize, m.State, m.Type)
+            };
+            tracing::warn!(first = %at(base), last = %at(base + len - 1), "pool pages not shown: the range's ends");
             tracing::warn!(address = format_args!("{base:#x}"), len, "pool pages not shown");
             super::umem::pool_hide(base, len);
             return false;

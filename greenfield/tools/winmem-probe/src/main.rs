@@ -1291,6 +1291,103 @@ fn probe_window(g: &Gpu) -> R<()> {
     Ok(())
 }
 
+/// 15. How many 64 KiB views Windows maps of exported memory (umem's view grid): per memory type, allocations
+/// of 64 MiB mapped page by page into placeholders until a view is refused (or 16 allocations, 16k views).
+fn probe_view_count(g: &Gpu) -> R<()> {
+    const PAGE: usize = 64 << 10;
+    const ALLOC: usize = 64 << 20;
+    let opaque = vk::ExternalMemoryHandleTypeFlags::OPAQUE_WIN32;
+    unsafe {
+        for t in [4u32, 3, 2] {
+            let base = 0x30_0000_0000usize + t as usize * 0x2_0000_0000;
+            let total = 16 * ALLOC;
+            let res = VirtualAlloc2(GetCurrentProcess(), base as *const c_void, total, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, std::ptr::null_mut(), 0);
+            if res as usize != base {
+                println!("view-count: type {t}: no placeholder at {base:#x} ({})", GetLastError());
+                continue;
+            }
+            let mut mems = vec![];
+            let mut mapped = vec![];
+            let mut failed = None;
+            let t0 = Instant::now();
+            'all: for k in 0..16usize {
+                let mut ex = vk::ExportMemoryAllocateInfo::default().handle_types(opaque);
+                let m = match g.dev.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(ALLOC as u64).memory_type_index(t).push_next(&mut ex), None) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        failed = Some(format!("allocation {k}: {e}"));
+                        break;
+                    }
+                };
+                let h = vkr("handle", g.win32.get_memory_win32_handle(&vk::MemoryGetWin32HandleInfoKHR::default().memory(m).handle_type(opaque)))? as HANDLE;
+                mems.push((m, h));
+                for i in 0..ALLOC / PAGE {
+                    let p = base + k * ALLOC + i * PAGE;
+                    // split the page off the big placeholder (the last one is what remains)
+                    if !(k == 15 && i == ALLOC / PAGE - 1) {
+                        VirtualFree(p as *mut c_void, PAGE, MEM_RELEASE | windows_sys::Win32::System::Memory::MEM_PRESERVE_PLACEHOLDER);
+                    }
+                    let v = MapViewOfFile3(h, GetCurrentProcess(), p as *const c_void, (i * PAGE) as u64, PAGE, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, std::ptr::null_mut(), 0);
+                    if v.Value as usize != p {
+                        failed = Some(format!("view {} (allocation {k}, page {i}): error {}", mapped.len(), GetLastError()));
+                        break 'all;
+                    }
+                    mapped.push(p);
+                }
+            }
+            println!(
+                "view-count: type {t} {:?}: {} views of 64 KiB mapped in {:.0} ms; {}",
+                g.mem.memory_types[t as usize].property_flags,
+                mapped.len(),
+                t0.elapsed().as_secs_f64() * 1e3,
+                failed.as_deref().unwrap_or("no refusal")
+            );
+            for p in mapped {
+                UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: p as *mut c_void });
+            }
+            for (m, h) in mems {
+                CloseHandle(h);
+                g.dev.free_memory(m, None);
+            }
+            // (the placeholders stay reserved: the probe ends)
+        }
+    }
+    Ok(())
+}
+
+/// 16. Where 64 GiB sparse windows may lie: each 64 GiB slot from 0 to 1 TiB asked for on its own, then all
+/// of the accepted ones held together (the driver's own replayable range starts at 0xe0_0000_0000).
+fn probe_window_range(g: &Gpu) -> R<()> {
+    const W: u64 = 64 << 30;
+    let mut ok = vec![];
+    for k in 0..16u64 {
+        let at = k * W;
+        match sparse_buffer(g, W, at) {
+            Ok(b) => {
+                let (_, da) = addresses(g, b);
+                ok.push(k);
+                println!("window-range: 64 GiB at {at:#x}: ok at {da:#x}");
+                unsafe { g.dev.destroy_buffer(b, None) };
+            }
+            Err(e) => println!("window-range: 64 GiB at {at:#x}: refused ({e})"),
+        }
+    }
+    let mut held = vec![];
+    for &k in &ok {
+        match sparse_buffer(g, W, k * W) {
+            Ok(b) => held.push(b),
+            Err(e) => println!("window-range: held together, slot {k} refused ({e})"),
+        }
+    }
+    println!("window-range: {} of {} accepted slots held together", held.len(), ok.len());
+    unsafe {
+        for b in held {
+            g.dev.destroy_buffer(b, None);
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let want = |p: &str| args.is_empty() || args.iter().any(|a| a == p);
@@ -1301,7 +1398,9 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let probes: [(&str, fn(&Gpu) -> R<()>); 14] = [
+    let probes: [(&str, fn(&Gpu) -> R<()>); 16] = [
+        ("window-range", probe_window_range),
+        ("view-count", probe_view_count),
         ("window", probe_window),
         ("sparse-any", probe_sparse_any),
         ("granule", probe_granule),

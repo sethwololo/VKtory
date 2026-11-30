@@ -112,3 +112,12 @@ pub const LIVE_OP_COUNT: usize = OP_LIVE_FRAME as usize + 1;
 /// counted the first two live calls, and broke umem-unix's build.)
 pub const UMEM_OP_COUNT: usize = OP_LAST_ERROR as usize + 1;
 const _: () = assert!(OP_LIVE_EVENTS as usize == UMEM_OP_COUNT && UMEM_OP_COUNT < LIVE_OP_COUNT, "the live calls follow umem's");
+
+/// Windows itself (no Wine): where the HLE's page-pool window lies (victory-hle umem.rs
+/// `reserve_window_native`), 64 GiB from 2^38. vkback-unix's init makes umem's sparse windows for it at start,
+/// with the title's, before the renderer allocates anything: made later, one collided with the driver's own
+/// allocations near 896 GiB and every DirectStorage write through the window failed (Windows run
+/// 20261130-181122; learnings windows-nvidia.md).
+pub const NATIVE_POOL_WINDOW: u64 = 1 << 38;
+/// Its length (victory-hle umem.rs `POOL_SPACE`).
+pub const NATIVE_POOL_WINDOW_LEN: u64 = 64 << 30;
