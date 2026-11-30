@@ -122,7 +122,7 @@ impl VulkanBackend {
                     .dst_access_mask(vk::AccessFlags::MEMORY_WRITE)
                     .subresource_range(range);
                 d.dev.cmd_pipeline_barrier(cb, vk::PipelineStageFlags::TOP_OF_PIPE, vk::PipelineStageFlags::ALL_COMMANDS, vk::DependencyFlags::empty(), &[], &[], &[b]);
-                if !live {
+                if !live && !crate::fmt::is_bc(fmt) {
                     if is_depth {
                         d.dev.cmd_clear_depth_stencil_image(cb, image, vk::ImageLayout::GENERAL, &clear_depth, &[range]);
                     } else {
@@ -130,19 +130,24 @@ impl VulkanBackend {
                     }
                 }
             })?;
+            if !live && crate::fmt::is_bc(fmt) { self.clear_compressed(image, desc, mips, layers)?; }
             let _ = aspect;
             let img = Img { image, mem, desc: *desc, fmt, bpp, layers, mips, depth: is_depth, base };
             let t0 = crate::tick::Tick::now();
             self.upload(id, &img, key)?;
             self.pf("img:  upload (provider, fill prepare, record)", t0);
             if live && !self.tex_filled(id) {
-                self.record_setup(|d, cb| unsafe {
-                    if is_depth {
-                        d.dev.cmd_clear_depth_stencil_image(cb, image, vk::ImageLayout::GENERAL, &clear_depth, &[range]);
-                    } else {
-                        d.dev.cmd_clear_color_image(cb, image, vk::ImageLayout::GENERAL, &clear_color, &[range]);
-                    }
-                })?;
+                if crate::fmt::is_bc(fmt) {
+                    self.clear_compressed(image, desc, mips, layers)?;
+                } else {
+                    self.record_setup(|d, cb| unsafe {
+                        if is_depth {
+                            d.dev.cmd_clear_depth_stencil_image(cb, image, vk::ImageLayout::GENERAL, &clear_depth, &[range]);
+                        } else {
+                            d.dev.cmd_clear_color_image(cb, image, vk::ImageLayout::GENERAL, &clear_color, &[range]);
+                        }
+                    })?;
+                }
             }
             Ok(img)
         }

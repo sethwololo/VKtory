@@ -289,8 +289,7 @@ to translate or compile new shaders are exempt and reported separately.
     (`VkDescriptorAddressInfoEXT-range-08940`, `-nullDescriptor-08938`), and texel buffers at addresses no buffer
     covers (`VkDescriptorGetInfoEXT-type-12222`, `-12223`).
   - A 128 GiB buffer; the device maximum is 4 GiB (`VkBufferCreateInfo-size-06409`).
-  - Commands: a clear of a BC7 image (`vkCmdClearColorImage-image-00007`), a copy D32S8 to D32 (not size-compatible,
-    `vkCmdCopyImage-srcImage-01548`).
+  - Commands: a copy D32S8 to D32 (not size-compatible, `vkCmdCopyImage-srcImage-01548`).
   - Shared images: a DMA-BUF image bound to memory exported with another handle type
     (`vkBindImageMemory-memory-02728`, `VkExportMemoryAllocateInfo-handleTypes-09860`).
 - **Start:** the validation run in `docs/tools.md` ("Vulkan validation run"); `greenfield/vkback/src/dev.rs`
