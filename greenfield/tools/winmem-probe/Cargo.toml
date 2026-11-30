@@ -1,0 +1,13 @@
+# Native Windows tool (own workspace): phase-0 probes for title memory on Windows + NVIDIA
+# (docs/learnings/windows-nvidia.md, docs/tools.md "Title memory probes on Windows").
+[package]
+name = "winmem-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ash = "=0.38.0"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Memory", "Win32_System_Threading"] }
+
+[workspace]

@@ -304,6 +304,17 @@ maintainer from reports; the owning or next agent fills in the exact commands.
 - `vk-scopetest`: on-card memory-scope probe (known-wrong). `vk-texdiff`, `vk-restore-test`,
   `vk-store` *(to complete: question + command each)*.
 
+### Title memory probes on Windows (winmem-probe)
+- **Answers:** whether title memory can be what umem makes it on Linux, on a Windows Vulkan driver: host-pointer
+  import of section views, which capture addresses buffers and memory accept, sparse bind cost, Win32 export
+  mapped by Windows at fixed addresses, GPU aliases by re-import, and a descriptor read across allocations.
+- **Command:** `cd greenfield/tools/winmem-probe; $env:GLSLC='<Vulkan SDK>\Bin\glslc.exe'; cargo run --release
+  -- [host capture sparse-host bind-cost export identity export-views alias window-import span]` (default: all).
+- **Where:** `greenfield/tools/winmem-probe` (own workspace, Windows only). Results:
+  `docs/learnings/windows-nvidia.md`.
+- **Cost and limits:** seconds; 64 MiB allocations at fixed addresses 0x20_0000_0000 and up. It does not probe
+  an access to a hole in title memory, which would be a device loss.
+
 ## Performance
 
 ### Frame flight recorder: every frame of a run, the slow ones explained (frec + frames.py, boat30, boat30-2)

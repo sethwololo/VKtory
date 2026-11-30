@@ -571,6 +571,86 @@ Route today: console RDNA ISA -> victory-shader -> DXIL -> dxil-spirv -> SPIR-V 
 
 ---
 
+## Windows + NVIDIA (fork)
+
+Native Windows 11 on an NVIDIA RTX 4090, no Wine. Windows execution comes first; keeping the Linux + AMD path
+unchanged is preferred (compile-time or startup seams, no vendor branches in hot paths) but not a gate, and
+Linux validation comes later. Milestone 1 is correctness: the title boots, plays its intro and renders the
+prison cell and the boat start with no loud-fail errors. Performance is milestone 2. Findings and probe results:
+`docs/learnings/windows-nvidia.md`.
+
+### Phase 0: feasibility probes (no game)
+- **Goal:** a go/no-go per risk before writing port code.
+- **Known:** the title-memory probes are done (`greenfield/tools/winmem-probe`; results in the learnings file):
+  exported memory mapped by Windows at the title address, with GPU device address = title address and aliases on
+  both sides, works for all three kinds; sparse windows cannot hold CPU-visible memory; one descriptor across
+  allocations reads correctly. Open: (1) how many store shaders the wave64-on-32 lowering refuses; (2) the
+  feature bits inside the extensions the live device enables.
+- **Start:** `crates/victory-shader/src/emit/lower.rs` (`set_host_max_wave`), `greenfield/vkback/translate/`;
+  `greenfield/umem/src/lib.rs` (`Memory::new`, feature chain).
+
+### Build on Windows
+- **Goal:** `vkback`, `umem`, `translate-dir` and `vk-store` build natively for `x86_64-pc-windows-msvc`;
+  PowerShell scripts in `scripts/` (build, play, store-warm, build-dxil-probe) with a git-ignored
+  `vktory.local.ps1`.
+- **Known:** the greenfield crates use `libc` in non-hot modules (frec, lat, selfread, hotkey, present/xcb,
+  shader tools) and dma-buf/mmap in umem. `scripts/play.ps1` is a leftover of the removed D3D12 workflow.
+- **Start:** `tools/build.sh`, `tools/build-dxil-probe.sh`, `greenfield/vkback/build.rs`.
+
+### PE to renderer bridge
+- **Goal:** the same `victory.exe` runs under Wine and on Windows: at start it detects Wine (`wine_get_version`,
+  as `xmem.rs` does); on Windows it loads `vkback.dll`, which exports the same entry table, and calls it through
+  a native dispatcher.
+- **Start:** `crates/victory-gpu/src/unixgate.rs`, `vklive.rs`, `crates/victory-hle/src/modules/umem.rs`,
+  `greenfield/wine/codes.rs`, `greenfield/wine/vkback-unix`.
+
+### Title memory on Windows (umem)
+- **Goal:** title memory at the title's addresses for the CPU, and at the same addresses for the GPU (bias 0).
+- **Known:** the model, proven by winmem-probe `alias`:
+  - Each umem block is Vulkan memory of its kind's type (Vram: device-local + host-visible through resizable
+    BAR; GttCached: host cached; GttWriteCombined: host coherent), allocated with the title address as its opaque
+    capture address and exported as an `OPAQUE_WIN32` handle.
+  - Windows maps the handle at the title address with `MapViewOfFile3` into the placeholders the HLE already
+    uses.
+  - A view at another title address is a second Windows view for the CPU, plus a re-import of the handle with
+    that address as its capture address for the GPU.
+  - No sparse binding, so no bind queue on Windows. VRAM is used from milestone 1.
+  - Not measured: the per-submission cost of many allocations under WDDM residency.
+- **Start:** `greenfield/README.md`, `greenfield/umem/src/lib.rs`, `mapping.rs`, `binds.rs`;
+  `crates/victory-hle/src/modules/xmem.rs`, `umem.rs`; `greenfield/tools/winmem-probe/src/main.rs`
+  (`probe_alias`).
+
+### Title memory by address in shaders (the title window)
+- **Goal:** the translated shaders' by-address reads (`TITLE_ADDRESS_BITS`, vkback `flatviews.rs`) on Windows.
+- **Known:** the Linux title window is one sparse buffer, which cannot hold CPU-visible memory here.
+  - Milestone 1: the 64 views become storage-buffer descriptors over the title address range, each spanning the
+    allocations behind it. This is outside the Vulkan spec, but it reads correctly on this driver (winmem-probe
+    `span`). vkback checks it once at start with the same read and stops loudly if a driver behaves otherwise.
+  - An access to a hole (no allocation at that address) is an MMU fault and a device loss, where Linux reads
+    zero. That is accepted as the loud failure; each case is investigated (Aftermath, validation layers).
+  - The in-spec route is buffer device addresses in the shaders, which is planned for the direct SPIR-V
+    translator (see "New direct SPIR-V translator").
+- **Start:** `greenfield/vkback/src/flatviews.rs`, `crates/victory-shader/src/emit/shader.rs`
+  (`TITLE_ADDRESS_BITS`).
+
+### Presentation and input
+- **Goal:** present into the title's HWND with `VK_KHR_win32_surface` (`present/win32.rs` beside `xcb.rs`); the
+  pacing above the surface stays shared. F9 through a polling thread off the hot threads.
+- **Start:** `greenfield/vkback/src/present.rs`, `crates/victory-gpu/src/vklive.rs` (window hand-off),
+  `greenfield/vkback/src/hotkey.rs`.
+
+### Console wave64 on 32-lane hosts
+- **Goal:** compute, mesh and task programs run with console semantics on 32-lane subgroups.
+- **Known:** victory-shader lowers wave64 compute programs onto two host waves of 32 that exchange through LDS
+  (`host_max_wave() == 32`); mesh/task are not covered, and vkback requires 64-lane subgroups
+  (`pipejob.rs` `stage_size`). The host wave size is part of the shader cache key (`host_settings`). The
+  per-host "local waves" fallback changes which lanes share a wave; it is not console behaviour. First
+  validation: the D3D12 on-card tests (wave64, VALU, waterfall), which run natively on Windows.
+- **Start:** `crates/victory-shader/src/emit/mod.rs` (`host_max_wave`), `lower.rs` (`exchange`),
+  `greenfield/vkback/src/pipejob.rs`.
+
+---
+
 ## Recently done (2026-11-28 to 2026-11-30)
 
 - D3D12 host path removed: vkback standalone is the only renderer (victory-gpu 107.6k -> 21.1k lines).

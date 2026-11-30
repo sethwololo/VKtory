@@ -71,6 +71,7 @@ running-the-game.md (how to run), then your topic.
 | [shaders-dxil-spirv.md](shaders-dxil-spirv.md) | victory-shader to DXIL to SPIR-V: coverage, interface, coherence, Proton's dxil-spirv overflow, translator ports and the prewarm loop limit |
 | [vkback-descriptors-and-hangs.md](vkback-descriptors-and-hangs.md) | Descriptor layout and buffers, the silent-hang lesson, debugging GPU hangs on RADV |
 | [vkback-pitfalls.md](vkback-pitfalls.md) | Push-block layout, console buffer views, the stride table, indirect clamps; replay mechanics and cost numbers |
+| [windows-nvidia.md](windows-nvidia.md) | Native Windows + NVIDIA (fork): RTX 4090 device capabilities against what umem/vkback need, phase-0 probes and their results |
 | [wine-unixlib.md](wine-unixlib.md) | Running Linux code from inside Wine/Proton, and Wine's habits that break our mappings |
 | [prior-art.md](prior-art.md) | shadPS4, AnyPS5, XCL, VIctory forks: what to take, licences; their memory/texture/coherency models, uffd and GTT-cap kernel facts |
 | [picture-gate.md](picture-gate.md) | Run scripts judge the picture themselves: shot points, references, GATE=1, JUDGE=auto for bisects; design of the lockstep/hold title clock and of renderer diffs |
