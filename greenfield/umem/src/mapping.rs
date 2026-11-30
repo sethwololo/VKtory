@@ -29,7 +29,7 @@
 
 use crate::lockwait;
 use crate::lookup::PAGE;
-use crate::{map_fd, map_none, os_err, Block, BlockState, Error, Extent, Kind, Memory, Pool, PoolState, Prot, Result, State};
+use crate::{map_handle, map_none, os, Block, BlockState, Error, Extent, Kind, Memory, Pool, PoolState, Prot, Result, State};
 use crate::{WIN_SHIFT, WIN_SIZE};
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering::Relaxed;
@@ -152,7 +152,7 @@ impl Memory {
         };
         let id = st.next_block;
         st.next_block += 1;
-        let fds: Vec<i32> = extents.iter().map(|x| st.chunks[&x.chunk].fd).collect();
+        let fds: Vec<os::Handle> = extents.iter().map(|x| st.chunks[&x.chunk].handle).collect();
         let claim = st.claim(vec![(addr, end)], extents.iter().map(|x| x.chunk).collect());
         drop(held);
         drop(st);
@@ -160,7 +160,7 @@ impl Memory {
         let mut mapped = 0;
         let mut res = Ok(());
         for (x, &fd) in extents.iter().zip(&fds) {
-            if let Err(e) = unsafe { map_fd(fd, x.chunk_off, x.len, addr + x.block_off as usize, prot.bits()) } {
+            if let Err(e) = unsafe { map_handle(fd, x.chunk_off, x.len, addr + x.block_off as usize, prot) } {
                 res = Err(e);
                 break;
             }
@@ -200,11 +200,11 @@ impl Memory {
     /// Step 2 and 3 of the mapping operations: mmap each piece `(dst, len, chunk, chunk_off, fd)`
     /// read-write (`cpu`; a GPU-only view maps nothing), then enter the ones mapped (in order, up to the
     /// first failure) and drop the claim.
-    fn map_pieces(&self, block: u64, pieces: &[(usize, u64, u32, u64, i32)], claim: Claim, pool: bool, cpu: bool) -> Result<()> {
+    fn map_pieces(&self, block: u64, pieces: &[(usize, u64, u32, u64, os::Handle)], claim: Claim, pool: bool, cpu: bool) -> Result<()> {
         let mut res = Ok(());
         let mut mapped = if cpu { 0 } else { pieces.len() };
         for &(dst, len, _, chunk_off, fd) in pieces.iter().take_while(|_| cpu) {
-            if let Err(e) = unsafe { map_fd(fd, chunk_off, len, dst, libc::PROT_READ | libc::PROT_WRITE) } {
+            if let Err(e) = unsafe { map_handle(fd, chunk_off, len, dst, crate::Prot::ReadWrite) } {
                 res = Err(e);
                 break;
             }
@@ -245,7 +245,7 @@ impl Memory {
             if lo >= hi {
                 continue;
             }
-            pieces.push((at + (lo - offset) as usize, hi - lo, x.chunk, x.chunk_off + (lo - x.block_off), st.chunks[&x.chunk].fd));
+            pieces.push((at + (lo - offset) as usize, hi - lo, x.chunk, x.chunk_off + (lo - x.block_off), st.chunks[&x.chunk].handle));
         }
         let claim = st.claim(vec![(at, at + len as usize)], pieces.iter().map(|p| p.2).collect());
         drop(held);
@@ -329,8 +329,8 @@ impl Memory {
         let mut res = Ok(());
         for (a, b) in parts {
             let _t = crate::span!("sys mprotect");
-            if unsafe { libc::mprotect(a as *mut _, b - a, prot.bits()) } != 0 {
-                res = Err(os_err());
+            if let Err(e) = unsafe { os::protect(a, b - a, prot) } {
+                res = Err(e);
                 break;
             }
         }
@@ -354,19 +354,10 @@ impl Memory {
             };
             let n = (out.len() - done).min(ms + m.len as usize - a);
             let off = m.chunk_off + (a - ms) as u64;
-            let (base, pre) = (off / PAGE * PAGE, (off % PAGE) as usize);
-            let fd = st.chunks[&m.chunk].fd;
+            let h = st.chunks[&m.chunk].handle;
             let _t = crate::span!("sys read_backing");
-            // SAFETY: a fresh read-only mapping of our own chunk, unmapped below.
-            let p = unsafe { libc::mmap(std::ptr::null_mut(), n + pre, libc::PROT_READ, libc::MAP_SHARED, fd, base as libc::off_t) };
-            if p == libc::MAP_FAILED {
-                return Err(os_err());
-            }
-            // SAFETY: `n` bytes from `pre` on lie in the mapping just made.
-            unsafe {
-                std::ptr::copy_nonoverlapping((p as *const u8).add(pre), out.as_mut_ptr().add(done), n);
-                libc::munmap(p, n + pre);
-            }
+            // SAFETY: a fresh read-only view of our own chunk; `n` bytes from its start lie in it.
+            unsafe { os::with_read_view(h, off, n, |p| std::ptr::copy_nonoverlapping(p, out.as_mut_ptr().add(done), n))? };
             done += n;
         }
         Ok(())
@@ -465,7 +456,7 @@ impl Memory {
                 let idx = (lo / cs) as usize;
                 let hi = (offset + len).min((idx as u64 + 1) * cs);
                 let chunk = st.pools[&pool.0].backing[idx].expect("pool chunk backed above").0;
-                pieces.push((at + (lo - offset) as usize, hi - lo, chunk, lo - idx as u64 * cs, st.chunks[&chunk].fd));
+                pieces.push((at + (lo - offset) as usize, hi - lo, chunk, lo - idx as u64 * cs, st.chunks[&chunk].handle));
                 lo = hi;
             }
             let claim = st.claim(vec![(at, at + len as usize)], pieces.iter().map(|p| p.2).collect());

@@ -122,7 +122,7 @@ pub struct Xcb {
 }
 
 unsafe fn sym<T>(lib: *mut c_void, name: &[u8]) -> Result<T, String> {
-    let p = unsafe { libc::dlsym(lib, name.as_ptr().cast()) };
+    let p = unsafe { crate::os::dl_sym(lib, name.as_ptr().cast()) };
     if p.is_null() {
         return Err(format!("libxcb: no {}", String::from_utf8_lossy(&name[..name.len() - 1])));
     }
@@ -133,7 +133,7 @@ impl Xcb {
     pub fn load() -> Result<&'static Xcb, String> {
         static XCB: std::sync::OnceLock<Result<Xcb, String>> = std::sync::OnceLock::new();
         XCB.get_or_init(|| unsafe {
-            let lib = libc::dlopen(c"libxcb.so.1".as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL);
+            let lib = crate::os::dl_open(c"libxcb.so.1", true);
             if lib.is_null() {
                 return Err("libxcb.so.1 not found".into());
             }
@@ -164,11 +164,11 @@ impl Xcb {
             let r = (self.get_geometry_reply)(c, (self.get_geometry)(c, window), &mut err);
             if r.is_null() {
                 let code = if err.is_null() { 0 } else { (*err).error_code };
-                libc::free(err.cast());
+                crate::os::c_free(err.cast());
                 return Err(code);
             }
             let s = (u32::from((*r).width), u32::from((*r).height));
-            libc::free(r.cast());
+            crate::os::c_free(r.cast());
             Ok(s)
         }
     }
@@ -243,7 +243,7 @@ pub fn drain(x: &Xcb, c: *mut Conn, window: u32) -> Seen {
                 }
                 _ => {}
             }
-            libc::free(e.cast());
+            crate::os::c_free(e.cast());
         }
     }
     seen
@@ -284,7 +284,7 @@ mod tests {
         unsafe {
             let c = (x.connect)(std::ptr::null(), std::ptr::null_mut());
             assert_eq!((x.has_error)(c), 0);
-            let lib = libc::dlopen(c"libxcb.so.1".as_ptr(), libc::RTLD_NOW);
+            let lib = crate::os::dl_open(c"libxcb.so.1", false);
             let setup: unsafe extern "C" fn(*mut Conn) -> *const c_void = sym(lib, b"xcb_get_setup\0").unwrap();
             let roots: unsafe extern "C" fn(*const c_void) -> ScreenIter = sym(lib, b"xcb_setup_roots_iterator\0").unwrap();
             let root = *roots(setup(c)).data;

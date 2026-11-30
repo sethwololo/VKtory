@@ -66,14 +66,14 @@ pub fn is_warm_id(id: u64) -> bool {
 }
 
 /// The store's folder: `VKB_SHADER_STORE` (`0`: no store, nothing recorded or warmed), else
-/// `~/.local/share/victory/shader-store`.
+/// `victory/shader-store` under the data folder (`os::data_home`: `~/.local/share`, Windows `%LOCALAPPDATA%`).
 /// Owner: cold-cache agent (2026-11-27). Reason: runs that must start cold (a cold-cache test)
 /// and tools pointed at another store. Removal: not planned (a path, not an A/B switch).
 pub fn dir() -> Option<PathBuf> {
     match std::env::var_os("VKB_SHADER_STORE") {
         Some(v) if v == "0" => None,
         Some(v) if !v.is_empty() => Some(PathBuf::from(v)),
-        _ => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/victory/shader-store")),
+        _ => crate::os::data_home().map(|h| h.join("victory").join("shader-store")),
     }
 }
 

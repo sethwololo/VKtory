@@ -36,10 +36,10 @@ fn on() -> bool {
     *ON.get_or_init(|| std::env::var_os("VKB_FAULT_SITES").is_some_and(|v| v == "1"))
 }
 
+/// Minor and major faults of the calling thread (0 on Windows: `os::thread_counters`).
 fn faults() -> (u64, u64) {
-    let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-    unsafe { libc::getrusage(libc::RUSAGE_THREAD, &mut ru) };
-    (ru.ru_minflt as u64, ru.ru_majflt as u64)
+    let c = crate::os::thread_counters().unwrap_or([0; 4]);
+    (c[2] as u64, c[3] as u64)
 }
 
 fn measured<R>(s: &Site, f: impl FnOnce() -> R) -> R {
@@ -137,10 +137,7 @@ fn read_self_inner(addr: u64, out: &mut [u8]) -> bool {
     if UMEM.get().is_some_and(|m| !m.cpu_read_ok(addr as usize, out.len() as u64, "vkback live read_self")) {
         return false;
     }
-    let local = libc::iovec { iov_base: out.as_mut_ptr().cast(), iov_len: out.len() };
-    let remote = libc::iovec { iov_base: addr as *mut libc::c_void, iov_len: out.len() };
-    let n = unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0) };
-    if n == out.len() as isize {
+    if crate::os::read_own(addr, out) {
         return true;
     }
     // umem's own mappings (VRAM, write-combined GTT) are PFN mappings process_vm_readv refuses;
@@ -183,58 +180,9 @@ fn peek_small_inner(addr: u64, out: &mut [u8]) -> bool {
     p.as_ref().is_some_and(|p| p.peek(addr, out))
 }
 
-/// A pipe for fault-safe reads of this process's memory ([`peek_small`] has one behind a lock; a
-/// diagnostic thread that reads a lot takes its own, so it never holds the renderer's up).
-pub(crate) struct Peeker {
-    r: i32,
-    w: i32,
-}
-
-impl Peeker {
-    pub(crate) fn new() -> Option<Peeker> {
-        let mut fds = [0i32; 2];
-        // SAFETY: `fds` takes the two descriptors.
-        (unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } == 0).then_some(Peeker { r: fds[0], w: fds[1] })
-    }
-
-    /// Reads `out.len()` bytes (at most 32 KiB) at `addr`; false when any of it is not mapped.
-    pub(crate) fn peek(&self, addr: u64, out: &mut [u8]) -> bool {
-        if addr == 0 || out.is_empty() || out.len() > 32768 {
-            return false;
-        }
-        let (r, w) = (self.r, self.w);
-        let n = out.len();
-        // SAFETY: the kernel copies from our address space with its fault-safe copy (EFAULT, never a signal).
-        let wrote = unsafe { libc::write(w, addr as *const libc::c_void, n) };
-        if wrote != n as isize {
-            // A range that is readable only at its start is written in part: those bytes must leave the
-            // pipe again, or they stay in it for good and, once it is full, every later peek fails
-            // (gi-chain run t1: after two such ranges every read of the run was "unreadable").
-            let mut left = wrote.max(0) as usize;
-            while left > 0 {
-                // SAFETY: `out` holds at least `left.min(n)` bytes.
-                let got = unsafe { libc::read(r, out.as_mut_ptr().cast(), left.min(n)) };
-                if got <= 0 {
-                    break;
-                }
-                left -= got as usize;
-            }
-            return false;
-        }
-        // SAFETY: `out` holds `n` bytes.
-        unsafe { libc::read(r, out.as_mut_ptr().cast(), n) == n as isize }
-    }
-}
-
-impl Drop for Peeker {
-    fn drop(&mut self) {
-        // SAFETY: the descriptors are this pipe's own.
-        unsafe {
-            libc::close(self.r);
-            libc::close(self.w);
-        }
-    }
-}
+/// The fault-safe reader ([`crate::os::Peeker`]; [`peek_small`] has one behind a lock; a diagnostic thread
+/// that reads a lot takes its own, so it never holds the renderer's up).
+pub(crate) use crate::os::Peeker;
 
 #[cfg(test)]
 mod tests {
@@ -269,6 +217,7 @@ mod tests {
 
     /// A range readable only at its start is written into the pipe in part; those bytes must not
     /// stay there (they filled the pipe, and every later peek of the run failed).
+    #[cfg(unix)] // (the pipe is Linux's; Windows reads with ReadProcessMemory)
     #[test]
     fn a_peek_that_ends_in_unmapped_memory_leaves_the_pipe_empty() {
         const PAGE: usize = 4096;

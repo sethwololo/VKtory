@@ -89,11 +89,9 @@ fn abort(line: &str) {
     crate::warn(&format!("VKB_STRICT abort: {line} (stack in log.txt)"));
     // Give the log writer thread a moment to put the line into vk.log.
     std::thread::sleep(std::time::Duration::from_millis(300));
-    // SIGKILL, not abort(): under Wine a SIGABRT on a thread of the unix library goes into Wine's
-    // own signal handler, which may turn it into an exception the title catches and runs on.
-    unsafe {
-        libc::kill(libc::getpid(), libc::SIGKILL);
-    }
+    // Not abort(): under Wine a SIGABRT on a thread of the unix library goes into Wine's own signal
+    // handler, which may turn it into an exception the title catches and runs on (`os::kill_now`).
+    crate::os::kill_now();
 }
 
 /// The counts for a stats line: every kind hit since the last summary with its window and total,

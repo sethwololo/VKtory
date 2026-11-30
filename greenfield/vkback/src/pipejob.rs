@@ -7,7 +7,7 @@
 //! with its vertex input already worked out.
 //!
 //! The `VkPipelineCache` is shared by the workers (it is internally synchronised) and saved to
-//! `~/.cache/victory/vkback/` (`$XDG_CACHE_HOME` first); the driver checks that saved data
+//! `victory/vkback/` under the cache folder (`os::cache_home`: `$XDG_CACHE_HOME`, `~/.cache`, Windows `%LOCALAPPDATA%`); the driver checks that saved data
 //! belongs to this device and driver and ignores it otherwise.
 use ash::vk;
 use std::path::PathBuf;
@@ -536,7 +536,7 @@ impl Workers {
 
 /// Where the pipeline cache of this device is kept.
 pub fn cache_path(props: &vk::PhysicalDeviceProperties) -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
+    let base = crate::os::cache_home()?;
     let uuid: String = props.pipeline_cache_uuid.iter().map(|b| format!("{b:02x}")).collect();
     Some(base.join("victory").join("vkback").join(format!("pipelines-{:04x}-{:04x}-{uuid}.bin", props.vendor_id, props.device_id)))
 }
@@ -550,7 +550,7 @@ fn remove_stale_temps(path: &std::path::Path) {
     for e in entries.flatten() {
         let name = e.file_name();
         let Some(pid) = name.to_str().and_then(|n| n.strip_prefix(&prefix)).and_then(|p| p.parse::<u32>().ok()) else { continue };
-        if !std::path::Path::new(&format!("/proc/{pid}")).exists() {
+        if !crate::os::process_alive(pid) {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -641,7 +641,7 @@ mod tests {
         p.pipeline_cache_uuid[0] = 0xab;
         let path = super::cache_path(&p).unwrap();
         let s = path.to_string_lossy();
-        assert!(s.contains("victory/vkback/pipelines-1002-7550-ab00"), "{s}");
+        assert!(path.parent().is_some_and(|d| d.ends_with("victory/vkback")) && s.contains("pipelines-1002-7550-ab00"), "{s}");
     }
 
     #[test]

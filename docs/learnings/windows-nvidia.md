@@ -26,7 +26,7 @@ Every number below comes from this machine. Probes: `greenfield/tools/winmem-pro
   - Binds cost 214 us one per call, 24-34 us each batched (RADV: ~16 us).
 - **The driver places its own mappings among title addresses** unless a sparse window holds them. Every memory
   object gets a mapping at an address the driver picks, often right after the most recent one, beside the
-  buffer mapping at its capture address (`WINMEM_BINDLOG`).
+  buffer mapping at its capture address (`UMEM_PROBE_BINDLOG`).
 - **One storage-buffer descriptor across several allocations placed back to back works** (descriptor buffer, as
   vkback): a compute shader reads correctly on both sides of the seam. This is outside the Vulkan spec (a
   descriptor's range must lie inside one buffer). With two 64 GiB windows, the title-window view that crosses

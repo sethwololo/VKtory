@@ -30,9 +30,7 @@ pub fn on() -> bool {
 }
 
 pub fn now_ns() -> u64 {
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
-    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+    umem::os::monotonic_ns()
 }
 
 /// One event now.
@@ -88,13 +86,9 @@ pub fn ev_text(kind: &str, text: &str) {
 }
 
 /// The calling thread's CPU time (ns) and rusage counters: voluntary and involuntary switches, minor and major
-/// faults (`split_line`).
+/// faults (`split_line`). Windows keeps no per-thread counters: they read 0 there (`os::thread_counters`).
 pub fn thread_usage() -> (u64, [i64; 4]) {
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
-    let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-    unsafe { libc::getrusage(libc::RUSAGE_THREAD, &mut ru) };
-    (ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64, [ru.ru_nvcsw, ru.ru_nivcsw, ru.ru_minflt, ru.ru_majflt])
+    (crate::os::thread_cpu_ns(), crate::os::thread_counters().unwrap_or([0; 4]))
 }
 
 /// One label of the renderer's CPU time profile (`VulkanBackend::pf`).
@@ -200,13 +194,10 @@ pub fn flush() {
 pub fn thread_lines() -> Vec<String> {
     static CPU_LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static RU_LAST: Mutex<[i64; 4]> = Mutex::new([0; 4]);
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
-    let cpu_ns = ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64;
+    let cpu_ns = crate::os::thread_cpu_ns();
     let last = CPU_LAST.swap(cpu_ns, Relaxed);
-    let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-    unsafe { libc::getrusage(libc::RUSAGE_THREAD, &mut ru) };
-    let now = [ru.ru_nvcsw, ru.ru_nivcsw, ru.ru_minflt, ru.ru_majflt];
+    // (0 on Windows, which keeps no per-thread counters: `os::thread_counters`)
+    let now = crate::os::thread_counters().unwrap_or([0; 4]);
     let was = std::mem::replace(&mut *RU_LAST.lock().unwrap_or_else(|p| p.into_inner()), now);
     let mine = umem::lockwait::take_thread().into_iter().map(|(s, d, n)| (String::new(), s, d, n));
     let mut v = vec![
@@ -258,6 +249,7 @@ fn stall_line() -> String {
 #[cfg(test)]
 mod stall_tests {
     #[test]
+    #[cfg(unix)] // (/proc is Linux's; on Windows the stall line has nothing to read)
     fn stall_line_reads_the_proc_files() {
         let _ = super::stall_line();
         // A second call reports deltas; this thread waited for a CPU at most the test's run time.

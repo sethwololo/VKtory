@@ -3,9 +3,18 @@
 //! `--upto N`: apply events up to the N-th present (0 = window start; the
 //! default is the start of the last present's window). `--hold` keeps the
 //! process alive (for inspecting /proc/<pid>/maps).
+#[cfg(unix)]
 use std::path::PathBuf;
+#[cfg(unix)]
 use vicrec::restore::{AnonMmap, Clip, Counting, MemoryBackend, restore};
 
+#[cfg(windows)]
+fn main() {
+    eprintln!("vicrec-restore: Linux only (anonymous mappings at fixed addresses, /proc/self/maps)");
+    std::process::exit(2);
+}
+
+#[cfg(unix)]
 fn main() -> std::io::Result<()> {
     let mut folder = None;
     let mut upto = None;

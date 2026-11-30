@@ -47,7 +47,7 @@ struct Gpu {
     mem: vk::PhysicalDeviceMemoryProperties,
 }
 
-/// `WINMEM_BINDLOG`: one stderr line per reported device-address binding.
+/// `UMEM_PROBE_BINDLOG`: one stderr line per reported device-address binding.
 unsafe extern "system" fn binding_report(
     _sev: vk::DebugUtilsMessageSeverityFlagsEXT,
     _ty: vk::DebugUtilsMessageTypeFlagsEXT,
@@ -77,9 +77,11 @@ impl Gpu {
         unsafe {
             let entry = ash::Entry::load().map_err(|e| format!("vulkan loader: {e}"))?;
             let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
-            // `WINMEM_BINDLOG=1`: every device-address binding the driver reports, its own included
-            // (VK_EXT_device_address_binding_report), on stderr.
-            let bindlog = std::env::var_os("WINMEM_BINDLOG").is_some();
+            // `UMEM_PROBE_BINDLOG=1` (debug): every device-address binding the driver reports, its own
+            // included (VK_EXT_device_address_binding_report), on stderr. Owner: the Windows port
+            // (windows-nvidia.md). Reason: it showed where the driver places its own mappings. Removal:
+            // with the probe, once umem's own bind log (UMEM_BINDLOG) runs on Windows.
+            let bindlog = std::env::var_os("UMEM_PROBE_BINDLOG").is_some();
             let iexts = [ash::ext::debug_utils::NAME.as_ptr()];
             let mut ici = vk::InstanceCreateInfo::default().application_info(&app);
             if bindlog {

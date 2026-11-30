@@ -589,12 +589,26 @@ prison cell and the boat start with no loud-fail errors. Performance is mileston
   device uses is on. Phase 0 is complete.
 
 ### Build on Windows
-- **Goal:** `vkback`, `umem`, `translate-dir` and `vk-store` build natively for `x86_64-pc-windows-msvc`;
-  PowerShell scripts in `scripts/` (build, play, store-warm, build-dxil-probe) with a git-ignored
-  `vktory.local.ps1`.
-- **Known:** the greenfield crates use `libc` in non-hot modules (frec, lat, selfread, hotkey, present/xcb,
-  shader tools) and dma-buf/mmap in umem. `scripts/play.ps1` is a leftover of the removed D3D12 workflow.
-- **Start:** `tools/build.sh`, `tools/build-dxil-probe.sh`, `greenfield/vkback/build.rs`.
+- **Goal:** everything a run needs builds natively for `x86_64-pc-windows-msvc`, with PowerShell scripts in
+  `scripts/` (`build.ps1`, `build-dxil-probe.ps1`, config in the git-ignored `vktory.local.ps1`).
+- **Known (2026-11-30):**
+  - Done:
+    - `victory.exe`, translate-dir, rect-gs, vk-store and the whole greenfield workspace (umem, vkback,
+      frame, vicrec) build on Windows. The unit tests of frame, umem and vkback pass there, and so does vkback's
+      policy test (which now compares paths with `/` on every host).
+    - The OS seams are `umem/src/os.rs` (handles, views, placeholders, protection, clock) and
+      `vkback/src/os.rs` (thread clocks, the title's counter, reads of own memory, RenderDoc, cache and data
+      folders, process liveness).
+    - Fixed on the way: the pipeline cache and the shader store used `$HOME` (unset on Windows; now
+      `%LOCALAPPDATA%`), the pipeline cache's stale-temp cleanup asked `/proc` whether a process lives (on
+      Windows it would delete a running process's file), and rect-gs is found with the platform's executable
+      suffix.
+  - Open:
+    - `vkback.dll` (see the bridge).
+    - `build-dxil-probe.ps1` has not run yet: it needs CMake on PATH.
+    - Five shader-store tests are ignored on Windows: their stand-in tools are `sh` scripts.
+    - `scripts/play.ps1` is still the D3D12-era leftover.
+- **Start:** `scripts/`, `tools/build.sh`, `greenfield/umem/src/os.rs`, `greenfield/vkback/src/os.rs`.
 
 ### PE to renderer bridge
 - **Goal:** the same `victory.exe` runs under Wine and on Windows: at start it detects Wine (`wine_get_version`,
@@ -604,31 +618,36 @@ prison cell and the boat start with no loud-fail errors. Performance is mileston
   `greenfield/wine/codes.rs`, `greenfield/wine/vkback-unix`.
 
 ### Title memory on Windows (umem)
-- **Goal:** title memory at the title's addresses for the CPU, and at the same addresses for the GPU (bias 0).
-- **Known:** the model, proven by winmem-probe `alias`:
-  - Each umem block is Vulkan memory of its kind's type (Vram: device-local + host-visible through resizable
-    BAR; GttCached: host cached; GttWriteCombined: host coherent), allocated with the title address as its opaque
-    capture address and exported as an `OPAQUE_WIN32` handle.
-  - Windows maps the handle at the title address with `MapViewOfFile3` into the placeholders the HLE already
-    uses.
-  - A view at another title address is a second Windows view for the CPU, plus a re-import of the handle with
-    that address as its capture address for the GPU.
-  - No sparse binding, so no bind queue on Windows. VRAM is used from milestone 1.
-  - Not measured: the per-submission cost of many allocations under WDDM residency.
+- **Goal:** title memory at the title's addresses for the CPU, and at `title address + bias` for the GPU, as on
+  Linux.
+- **Known:** the model, proven by winmem-probe (`export-views`, `sparse-any`, `window`):
+  - Each umem chunk is Vulkan memory of its kind's type (Vram: device-local + host-visible through resizable
+    BAR; GttCached: host cached; GttWriteCombined: host coherent), exported as an `OPAQUE_WIN32` handle (the
+    dma-buf fd's counterpart).
+  - Windows maps it at the title address with `MapViewOfFile3`, replacing a placeholder (mmap `MAP_FIXED`'s
+    counterpart). The HLE hands umem placeholders, not committed memory; unview gives the placeholder back
+    (`MEM_PRESERVE_PLACEHOLDER`).
+  - The GPU sees it bound into sparse windows, as on Linux: two 64 GiB windows back to back at bias
+    0x40_0000_0000 hold the title window. The windows offer only device-local memory, but the driver binds
+    CPU-visible memory and the GPU reads and writes it there (out of spec).
+  - At start, umem checks both out-of-spec behaviours (CPU-visible memory in a window, a descriptor across the
+    seam of the two windows) and stops loudly if the driver behaves otherwise.
+  - The seam in code: OS primitives in `umem/src/os/{unix,windows}.rs` (handle, map, unmap, protect, the
+    external-memory extensions). Chunks, pools, lookup, binds and the device stay shared.
+  - Binds cost 24-34 us each batched (RADV ~16 us). Not measured: the per-submission cost of many allocations
+    under WDDM.
+  - *Superseded 2026-11-30:* the identity model without sparse (re-import at capture addresses) breaks because
+    the driver places its own mappings among title addresses.
 - **Start:** `greenfield/README.md`, `greenfield/umem/src/lib.rs`, `mapping.rs`, `binds.rs`;
   `crates/victory-hle/src/modules/xmem.rs`, `umem.rs`; `greenfield/tools/winmem-probe/src/main.rs`
-  (`probe_alias`).
+  (`probe_sparse_any`, `probe_window`).
 
 ### Title memory by address in shaders (the title window)
 - **Goal:** the translated shaders' by-address reads (`TITLE_ADDRESS_BITS`, vkback `flatviews.rs`) on Windows.
-- **Known:** the Linux title window is one sparse buffer, which cannot hold CPU-visible memory here.
-  - Milestone 1: the 64 views become storage-buffer descriptors over the title address range, each spanning the
-    allocations behind it. This is outside the Vulkan spec, but it reads correctly on this driver (winmem-probe
-    `span`). vkback checks it once at start with the same read and stops loudly if a driver behaves otherwise.
-  - An access to a hole (no allocation at that address) is an MMU fault and a device loss, where Linux reads
-    zero. That is accepted as the loud failure; each case is investigated (Aftermath, validation layers).
-  - The in-spec route is buffer device addresses in the shaders, which is planned for the direct SPIR-V
-    translator (see "New direct SPIR-V translator").
+- **Known:** as on Linux, the 64 views cover the title window, now made of two sparse windows. Only the view at
+  the seam crosses from one window to the other, which works out of spec (winmem-probe `span`) and is checked at
+  start. Unbound pages read zero, as on Linux. The in-spec route remains buffer device addresses in the
+  shaders, planned for the direct SPIR-V translator.
 - **Start:** `greenfield/vkback/src/flatviews.rs`, `crates/victory-shader/src/emit/shader.rs`
   (`TITLE_ADDRESS_BITS`).
 

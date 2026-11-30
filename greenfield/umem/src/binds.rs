@@ -130,7 +130,7 @@ pub(crate) struct Dead {
     pub(crate) after: u64,
     /// The reader timeline value to pass before the memory goes (`reader_reserved` at `bury`).
     pub(crate) reader_after: u64,
-    pub(crate) fd: i32,
+    pub(crate) fd: crate::os::Handle,
     pub(crate) buffer: vk::Buffer,
     pub(crate) memory: vk::DeviceMemory,
 }
@@ -515,7 +515,7 @@ impl Memory {
 
     /// Frees a chunk's Vulkan objects once the GPU is past everything queued so far (its unbinds,
     /// and the reader's work submitted before them).
-    pub(crate) unsafe fn bury(&self, st: &mut State, fd: i32, buffer: vk::Buffer, memory: vk::DeviceMemory) {
+    pub(crate) unsafe fn bury(&self, st: &mut State, fd: crate::os::Handle, buffer: vk::Buffer, memory: vk::DeviceMemory) {
         // The flush that carries the unbinds queued so far (sent by the next `send`).
         self.prepare(st, true);
         let o = self.order();
@@ -537,7 +537,7 @@ impl Memory {
         st.graveyard.retain(|d| {
             if d.after > done || d.reader_after > read { return true; }
             unsafe {
-                libc::close(d.fd);
+                crate::os::close(d.fd);
                 self.device.destroy_buffer(d.buffer, None);
                 self.device.free_memory(d.memory, None);
             }
@@ -552,7 +552,7 @@ impl Memory {
     /// Teardown: everything buried is freed (the device is idle).
     pub(crate) unsafe fn reap_all(&self, st: &mut State) {
         for d in st.graveyard.drain(..) {
-            libc::close(d.fd);
+            crate::os::close(d.fd);
             self.device.destroy_buffer(d.buffer, None);
             self.device.free_memory(d.memory, None);
         }

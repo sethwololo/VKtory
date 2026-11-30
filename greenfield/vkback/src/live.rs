@@ -243,29 +243,24 @@ pub struct Live {
 }
 
 /// RenderDoc's in-app API (1.6), if its layer is loaded into this process.
-fn rdc_api() -> Option<*const *const libc::c_void> {
+fn rdc_api() -> Option<*const *const std::ffi::c_void> {
     static API: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     let a = *API.get_or_init(|| unsafe {
-        let lib = libc::dlopen(c"librenderdoc.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD);
-        if lib.is_null() {
+        let Some(get) = crate::os::renderdoc_get_api() else {
             return 0;
-        }
-        let get = libc::dlsym(lib, c"RENDERDOC_GetAPI".as_ptr());
-        if get.is_null() {
-            return 0;
-        }
-        let get: extern "C" fn(i32, *mut *mut libc::c_void) -> i32 = std::mem::transmute(get);
+        };
+        let get: extern "C" fn(i32, *mut *mut std::ffi::c_void) -> i32 = std::mem::transmute(get);
         let mut api = std::ptr::null_mut();
         if get(10600, &mut api) == 1 { api as usize } else { 0 }
     });
-    (a != 0).then_some(a as *const *const libc::c_void)
+    (a != 0).then_some(a as *const *const std::ffi::c_void)
 }
 
 fn rdc_template(path: &str) -> bool {
     let Some(api) = rdc_api() else { return false };
     let c = std::ffi::CString::new(path).unwrap();
     unsafe {
-        let f: extern "C" fn(*const libc::c_char) = std::mem::transmute(*api.add(11));
+        let f: extern "C" fn(*const std::ffi::c_char) = std::mem::transmute(*api.add(11));
         f(c.as_ptr());
     }
     true
@@ -277,8 +272,8 @@ fn rdc_call(slot: usize, instance: ash::vk::Instance) {
     use ash::vk::Handle;
     unsafe {
         // RENDERDOC_DEVICEPOINTER_FROM_VKINSTANCE: the dispatch table pointer.
-        let dev = *(instance.as_raw() as *const *mut libc::c_void);
-        let f: extern "C" fn(*mut libc::c_void, *mut libc::c_void) -> u32 = std::mem::transmute(*api.add(slot));
+        let dev = *(instance.as_raw() as *const *mut std::ffi::c_void);
+        let f: extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_void) -> u32 = std::mem::transmute(*api.add(slot));
         f(dev, std::ptr::null_mut());
     }
 }
@@ -1208,18 +1203,14 @@ pub fn gpu_clock() -> u64 {
     (now - *START.get_or_init(|| now)) / 10
 }
 
-/// The title's QueryPerformanceCounter: Wine counts CLOCK_MONOTONIC_RAW in 100 ns ticks.
+/// The title's QueryPerformanceCounter in 100 ns ticks (`os::title_counter_100ns`).
 pub fn system_clock() -> u64 {
-    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC_RAW, &mut t) };
-    t.tv_sec as u64 * 10_000_000 + t.tv_nsec as u64 / 100
+    crate::os::title_counter_100ns()
 }
 
 
 fn monotonic_ns() -> u64 {
-    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
-    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+    umem::os::monotonic_ns()
 }
 
 fn u32s_n(b: &[u8], n: u32) -> Vec<u32> {

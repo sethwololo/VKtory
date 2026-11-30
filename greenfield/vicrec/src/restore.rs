@@ -14,7 +14,6 @@ use crate::memfile::MemReader;
 use crate::regions::{self, Regions};
 use std::collections::{BTreeMap, HashSet};
 use std::io;
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 /// Where title memory lives. Addresses are the title's own.
@@ -93,6 +92,7 @@ const GRANULE: u64 = 0x1_0000;
 /// Anonymous private mappings at the exact addresses. Reserved as
 /// `PROT_NONE` + `MAP_NORESERVE`; 64 KiB granules become read-write on the
 /// first write.
+#[cfg(unix)]
 #[derive(Default)]
 pub struct AnonMmap {
     reserved: BTreeMap<u64, u64>,
@@ -100,6 +100,7 @@ pub struct AnonMmap {
     auto: u64,
 }
 
+#[cfg(unix)]
 impl AnonMmap {
     pub fn new() -> Self {
         Self::default()
@@ -109,6 +110,7 @@ impl AnonMmap {
     }
 }
 
+#[cfg(unix)]
 impl MemoryBackend for AnonMmap {
     fn reserve(&mut self, base: u64, len: u64) -> io::Result<()> {
         // SAFETY: MAP_FIXED_NOREPLACE never replaces an existing mapping.
@@ -390,7 +392,7 @@ pub fn restore(folder: &Path, backend: &mut dyn MemoryBackend, upto_frames: Opti
                         return false;
                     };
                     buf.resize(len as usize, 0);
-                    if let Err(e) = f.read_exact_at(&mut buf, offset) {
+                    if let Err(e) = crate::fileat::read_exact_at(&f, &mut buf, offset) {
                         err = Some(e);
                         return false;
                     }

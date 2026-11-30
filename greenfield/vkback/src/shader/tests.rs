@@ -1,5 +1,6 @@
 use super::*;
 use crate::shaderdb::{self, Db, Kind, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
@@ -17,6 +18,7 @@ pub(super) fn scratch(name: &str) -> PathBuf {
 pub(super) fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let p = dir.join(name);
     std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     p
 }
@@ -36,6 +38,7 @@ pub(super) fn settled<T>(mut f: impl FnMut() -> Result<T, String>) -> Result<T, 
 /// Audit A24: the cache's name follows what the translator itself says a translation depends on
 /// (`translate-dir --fingerprint`), not a list of switches kept here.
 #[test]
+#[cfg_attr(windows, ignore = "the stand-in tools are sh scripts")]
 fn the_cache_folder_follows_the_translators_fingerprint() {
     let d = scratch("folder");
     // Says what the file beside it holds: the tool's bytes stay the same while its answer changes,
@@ -108,6 +111,7 @@ fn rows(t: &Tools) -> (u64, u64) {
 /// A translation is one row (and its DXIL's); no file stays, in the scratch folder or elsewhere.
 /// A later run reads the row instead of translating.
 #[test]
+#[cfg_attr(windows, ignore = "the stand-in tools are sh scripts")]
 fn a_translation_is_a_row_and_leaves_no_file() {
     let (d, tools) = offline("row");
     let t = settled(|| tools.translate("vertex", HASH)).unwrap();
@@ -145,6 +149,7 @@ fn a_translation_is_a_row_and_leaves_no_file() {
 /// Audit A25: an entry of another shape, or cut, is made again and counted; it failed its shader
 /// for good while entries were files (and `unwrap`s panicked the thread).
 #[test]
+#[cfg_attr(windows, ignore = "the stand-in tools are sh scripts")]
 fn an_unusable_entry_is_made_again_and_counted() {
     let (d, tools) = offline("remade");
     settled(|| tools.translate("vertex", HASH)).unwrap();
@@ -211,6 +216,7 @@ fn an_unusable_entry_is_made_again_and_counted() {
 /// through the writer thread; the caller's thread writes nothing, and what was written leaves
 /// memory.
 #[test]
+#[cfg_attr(windows, ignore = "the stand-in tools are sh scripts")]
 fn a_live_run_keeps_in_memory_what_is_not_written_yet() {
     let (d, translate_dir, probe) = fake_tools("live");
     let source = d.join("store").join(shaderdb::SOURCE_FILE);
@@ -265,6 +271,7 @@ fn a_live_run_keeps_in_memory_what_is_not_written_yet() {
 /// A run without a store (`VKB_SHADER_STORE=0`): containers stay in memory, translations go to
 /// the run's own database.
 #[test]
+#[cfg_attr(windows, ignore = "the stand-in tools are sh scripts")]
 fn a_run_without_a_store_translates_from_memory() {
     let (d, translate_dir, probe) = fake_tools("nostore");
     let tools = Tools::live(None, d.join("run").join("tr-test.sqlite"), translate_dir, probe);

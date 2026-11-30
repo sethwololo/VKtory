@@ -65,6 +65,11 @@ cargo clippy -p <crate>
 cargo xtask policy                                         # asset policy
 ```
 
+On Windows (this fork): `cp scriptsktory.example.ps1 vktory.local.ps1`, then `scriptsuild.ps1` (native
+build, no cargo-xwin; needs the Vulkan SDK for `glslc`) and once `scriptsuild-dxil-probe.ps1` (needs CMake and
+MSVC). The greenfield crates build and test natively there (`cargo test -p umem -p frame -p vkback --lib` in
+`greenfield/`). OS-specific code goes only into `greenfield/umem/src/os*.rs` and `greenfield/vkback/src/os.rs`.
+
 GPU tests go through `tools/lock.sh gpu <label> <cmd>` (umem's `tests/gpu.rs`, `sparse_*.rs`). victory-shader's
 on-card tests (wave64, VALU, waterfall) create a host D3D12 device, so they are Windows-only and run under Proton
 (`tools/proton-run.sh`); `cargo test -p victory-shader` on Linux skips them. Translator changes also need the
