@@ -648,6 +648,50 @@ Linux validation comes later. Milestone 1 is correctness: the title boots, plays
 prison cell and the boat start with no loud-fail errors. Performance is milestone 2. Findings and probe results:
 `docs/learnings/windows-nvidia.md`.
 
+**Status (2026-11-30, branch `win/m1`, cc19971):** the title boots, plays its intro and renders the world (the
+house scene and its balcony) at 8-11 fps. Upstream is merged (007d2c0) and its open PRs #18-#27 are
+cherry-picked (#23 in part). Commits since a6910a5 are unsigned (the user's call while away); sign them again
+before any push. Run: `scripts\play.ps1` (store warm, autopress until the world; `-RunSecs N`); a screenshot
+without F9: create `<run>\shot.req`; a stuck run's stacks: `cdbX64 -p <pid> -c "~*kc 60; qd"` with
+`-y <bin>;greenfield\wine\target\release;target\diag` (WinDbg is installed).
+
+### Next, in order
+1. **Noise textures: the BCPack tables (local test, nothing committed).**
+   - **Goal:** the textures that show noise (a tattooed arm in the balcony shot) decode.
+   - **Known:** every run says "BCPack requests fail: VICTORY_BCPACK_TABLES is not set". The tables file is
+     73,902 bytes (128x9 u16 model frequencies each summing to 65536, 704-byte rank tables, 512 u16 BC7 control
+     words, dictionaries; `crates/victory-formats/src/bcpack.rs` `TABLES_SIZE`, `docs/asset-policy.md`). It is not in the repo
+     and must not be: the user asked for a
+     local test first; a public justification comes later. Look in the user's GDK install and game folder.
+   - **Start:** `crates/victory-hle/src/modules/dstorage.rs` (where the tables are read); set the variable in
+     `vktory.local.ps1` or `play.ps1 -Extra @{VICTORY_BCPACK_TABLES='...'}`; compare a balcony screenshot.
+2. **The read fault that still loses the device.**
+   - **Goal:** no device loss in a 5-minute world run.
+   - **Known:** runs 195652, 201147, 202438: `READ_INVALID` at GPU 0x66_4a7e_f000 / 0x67_31a6_0000 (vkback's
+     own objects, 0x60-0x67xx_xxxx on NVIDIA) or 0x11eab6000 (driver-internal), each with an
+     `INSTRUCTION_POINTER_FAULT` line, which is only the faulting shader instruction's address. The write fault of
+     the same kind was a copy past an image's end, found by matching the address to the driver's binding log.
+     Suspect: a shader reading an image or buffer already freed or past its end ("image destroyed or superseded
+     while descriptors show it" is counted in those runs).
+   - **Start:** run with `-Extra @{UMEM_BINDLOG='<file>'}` until it faults; find the `va bind`/`va unbind`
+     lines around the address (the object ending right below it, or unbound shortly before); then that object's
+     life in vkback (`arena.rs`, `retire_image`, `placed.rs`).
+3. **A validation run on Windows.**
+   - **Goal:** the Khronos layer's errors on NVIDIA that upstream's list (above, "Vulkan validation errors")
+     does not have; each is a device-loss or wrong-picture candidate here.
+   - **Known:** core checks worked here (they found the D16S8 crash); GPU-assisted checks crashed (internal
+     error). `docs/tools.md` "Vulkan validation run" has the environment variables.
+   - **Start:** `play.ps1 -Extra @{VK_INSTANCE_LAYERS='VK_LAYER_KHRONOS_validation'; ...}`, house scene, the
+     distinct VUID list against upstream's.
+4. **M1 scenes.** Screenshots of the prison cell and the boat start against the Linux reference; list what
+   differs (`shot.req`).
+5. **Wave32 leftovers.** Five compute pipelines do not run (three need 64 lanes, two do not translate for a
+   32-lane host) and some keep lane branches per lane ("wave-wide branches in a thread group of several console
+   waves"). readmet3xt-lab/foxhound (GPL-3) has `with_pair_meetings` for the latter. A port is a big decision:
+   grill it first (CLAUDE.md).
+6. **Performance (M2).** 8-11 fps in the world; then the standard measurement (AGENTS.md "Performance
+   measurements").
+
 ### Phase 0: feasibility probes (no game)
 - **Goal:** a go/no-go per risk before writing port code.
 - **Known:** the title-memory probes are done (`greenfield/tools/winmem-probe`; results in the learnings file):
