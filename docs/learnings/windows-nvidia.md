@@ -6,12 +6,19 @@ Running VKtory natively on Windows with an NVIDIA GPU (no Wine). Plan and open i
 Machine: NVIDIA GeForce RTX 4090 (24 GB), Windows 11 Pro 10.0.26300, NVIDIA driver 621.40 (Vulkan 1.4.357).
 Every number below comes from this machine. Probes: `greenfield/tools/winmem-probe` (docs/tools.md).
 
-## Current state (2026-11-30)
+## Current state (2026-12-01)
 
-- The title boots, plays its intro and **renders the world** on Windows (2026-11-30, below): the house scene
-  at 8-11 fps in some runs and about 1 fps (780-930 ms of GPU a frame) in others, cause not measured. A read
-  fault still loses the device in some runs (2 of 9 short runs): `READ_INVALID` at an address nothing was ever
-  bound to, above vkback's objects (below, "The read fault").
+- **M1 (correctness) is closed** (2026-12-01, TASKS "Windows + NVIDIA (fork)"): the title boots, plays its intro
+  and renders the world (the house scene) with no device loss and no loud-fail lines (run 20261201-101902, after
+  the upstream merge 6780e86). Left for after M2: the validation VUIDs (TASKS item 3 lists the 27 of 2026-11-30),
+  the prison cell and boat scenes, the wave32 leftovers.
+- **The world runs at ~1.2 fps (~810 ms of GPU a frame) because every title chunk is exported**, and any export
+  reads at 21-27 GB/s against 199 GB/s unexported on the 4090 (below, winmem-probe `gpu-bw`). The fix under way is
+  VRAM replicas (TASKS 6a).
+- The read fault that lost the device was vkback's own overlay shader (`present/blend.frag`, efd5e6f; below,
+  "The read fault was vkback's overlay shader").
+  *Superseded 2026-12-01:* "8-11 fps in some runs and about 1 fps in others, cause not measured" (the 8-11 fps
+  runs read zeros) and "a read fault still loses the device in some runs".
   *Superseded 2026-11-30:* "nothing runs on Windows yet".
 - **BCPack textures decode once `VICTORY_BCPACK_TABLES` names a tables file** (77,982 bytes, never in the repo):
   the noise textures (a tattooed arm) were BCPack requests failing without it (run 204004, below).

@@ -921,10 +921,15 @@ Linux validation comes later. Milestone 1 is correctness: the title boots, plays
 prison cell and the boat start with no loud-fail errors. Performance is milestone 2. Findings and probe results:
 `docs/learnings/windows-nvidia.md`.
 
-**Status (2026-11-30, branch `win/m1`, cc19971):** the title boots, plays its intro and renders the world (the
-house scene and its balcony) at 8-11 fps; BCPack textures decode with a local tables file (no noise). Upstream is merged (007d2c0) and its open PRs #18-#27 are
-cherry-picked (#23 in part). Commits since a6910a5 are unsigned (the user's call while away); sign them again
-before any push. Run: `scripts\play.ps1` (store warm, autopress until the world; `-RunSecs N`); a screenshot
+**Status (2026-12-01, branch `win/m1`, 6780e86):** **M1 is closed** (the user's call, 2026-12-01): the title
+boots, plays its intro and renders the world (the house scene and its balcony) with no device loss (item 2) and
+no loud-fail lines (run 20261201-101902); BCPack textures decode with the local tables file, which `play.ps1`
+passes from `$VKTORY_BCPACK_TABLES` in `vktory.local.ps1` (44c2a0a). Left open from M1, after M2: the validation
+leftovers (item 3), the scenes (item 4: the user's save is past the prison cell and the boat start, so the house
+stands in for them until a new save reaches them) and the wave32 leftovers (item 5). The world runs at ~1.2 fps
+(~810 ms GPU per frame): M2 (items 6a, 6) is next. Upstream is merged up to f6ce4d0 (6780e86; earlier 007d2c0,
+open PRs #18-#27 cherry-picked, #23 in part). Commits since a6910a5 are mostly unsigned (the user's call); sign
+them again before any push. Run: `scripts\play.ps1` (store warm, autopress until the world; `-RunSecs N`); a screenshot
 without F9: create `<run>\shot.req`; a stuck run's stacks: `cdbX64 -p <pid> -c "~*kc 60; qd"` with
 `-y <bin>;greenfield\wine\target\release;target\diag` (WinDbg is installed).
 
@@ -964,16 +969,39 @@ without F9: create `<run>\shot.req`; a stuck run's stacks: `cdbX64 -p <pid> -c "
    - *Superseded 2026-12-01:* those mesh-shader losses came from the diagnostics' `ENABLE_SHADER_ERROR_REPORTING`
      (every run with it, none without; umem leaves it out now). Back to the `READ_INVALID` (~1 run in 5); with the
      crash dump on, its next loss names the shader.
-3. **A validation run on Windows.**
+3. **A validation run on Windows.** *Run 2026-11-30 (before the 6780e86 merge); M1 leftover, after M2.*
    - **Goal:** the Khronos layer's errors on NVIDIA that upstream's list (above, "Vulkan validation errors")
      does not have; each is a device-loss or wrong-picture candidate here.
    - **Known:** core checks worked here (they found the D16S8 crash); GPU-assisted checks crashed (internal
-     error). `docs/tools.md` "Vulkan validation run" has the environment variables.
-   - **Start:** `play.ps1 -Extra @{VK_INSTANCE_LAYERS='VK_LAYER_KHRONOS_validation'; ...}`, house scene, the
-     distinct VUID list against upstream's.
-4. **M1 scenes.** Screenshots of the prison cell and the boat start against the Linux reference; list what
-   differs (`shot.req`).
-6a. **VRAM replicas for title memory (decided 2026-12-01, grilling; in progress).**
+     error). `docs/tools.md` "Vulkan validation run" has the environment variables. The 2026-11-30 run (house
+     scene, core checks) reported **27 distinct VUIDs**:
+     - *Probably fixed by the merge, not yet rechecked:* `VkSparseMemoryBind-memory-02730` (sparse windows
+       declared no handle type; upstream #52, with `os::EXPORT` in 6780e86);
+       `VkPhysicalDeviceMeshShaderFeaturesEXT-primitiveFragmentShadingRateMeshShader-07033` (#69);
+       `VkShaderModuleCreateInfo-pCode-08740` / `-08742` (compute derivatives SPIR-V without the extension
+       enabled; #33).
+     - *Known and accepted on NVIDIA:* `VkSparseMemoryBind-memory-01096` (GTT memory, type 3, bound into a
+       sparse window whose mask allows only type 1: the out-of-spec route the umem self-test checks at start).
+     - *Open:* `vkBindImageMemory-memory-02728` (images bound to exported title memory declare no handle type;
+       #30 covers only linear in-place images); 18 `VkPipelineLayoutCreateInfo-*` limits (descriptorType-03017
+       ... -06939, pSetLayouts-03037 ... -03042: set 0's 1,245,184-slot bindings exceed NVIDIA's 1,048,576
+       per-stage and per-set limits; issue #57's one-array heap may answer it);
+       `VkBindSparseInfo-pSignalSemaphores-03249` (a bind signals the value already pending on its timeline,
+       997); `VkBindSparseInfo-pWaitSemaphores-03250` and `VkSubmitInfo-pSignalSemaphores-03242` (a timeline
+       semaphore at `u64::MAX` is then waited at 7 and signalled at 8); `VkDescriptorAddressInfoEXT-range-08045`
+       (a 2 GiB storage-buffer descriptor at 0x4f_8000_0000 covered by no buffer);
+       `RuntimeSpirv-meshAndTaskShaderDerivatives-10153` (mesh shaders use derivatives; NVIDIA lacks
+       `meshAndTaskShaderDerivatives`).
+   - **Start:** a new run on 6780e86 or later with
+     `play.ps1 -Extra @{VK_INSTANCE_LAYERS='VK_LAYER_KHRONOS_validation'; ...}`, house scene; compare with the
+     list above (the 2026-11-30 output is not in the repository).
+4. **M1 scenes.** *M1 leftover, after M2.* Screenshots of the prison cell and the boat start against the Linux
+   reference; list what differs (`shot.req`). The user's save is past both; the house scene stands in until a new
+   save reaches them.
+6a. **VRAM replicas for title memory (decided 2026-12-01, grilling; in progress; M2, next).** Phase A is done
+   (5c2b394). An experiment without coherence hung the GPU (the title reads GPU-written results from the stale
+   master), so phases B/C wait on one owner of page protection (victory-gpu `watch.rs` guards and their VEH, the
+   title's `VirtualProtect` in victory-hle `hostmem.rs`, `cpuprobe.rs`): grill that first.
    - **Goal:** the GPU reads and writes title pages at VRAM speed. Today every title chunk is exported (to map it at
      the title address) and any export runs at 21-27 GB/s against 199 GB/s (winmem-probe `gpu-bw`): ~1 fps.
    - **Design (upstream's memory-placement.md "Refinement", built in issue #17's fork):** per 64 KiB pool page, a
@@ -990,16 +1018,15 @@ without F9: create `<run>\shot.req`; a stuck run's stacks: `cdbX64 -p <pid> -c "
    - **Start:** `greenfield/umem/src/binds.rs` (flushes, `queue_submit`, `bind_wait`), `mapping.rs`
      (`pool_view_with`, `map_pieces`), `lib.rs` (`State`, `Mapping`, `queue_bind`), `os_windows.rs`; victory-gpu
      `watch.rs` (its VEH), victory-hle `umem.rs` / `viewspace.rs` (pool window, view spaces).
-5. **Wave32 leftovers.** Five compute pipelines do not run (three need 64 lanes, two do not translate for a
+5. **Wave32 leftovers.** *M1 leftover, after M2.* Five compute pipelines do not run (three need 64 lanes, two do not translate for a
    32-lane host) and some keep lane branches per lane ("wave-wide branches in a thread group of several console
    waves"). readmet3xt-lab/foxhound (GPL-3) has `with_pair_meetings` for the latter. A port is a big decision:
    grill it first (CLAUDE.md).
-6. **Performance (M2).** ~1 fps in the world with real data (the 8-11 fps runs read zeros; learnings "Where the
-   GPU time goes in the world"); first measure the GPU's speed on GttCached title memory through the sparse window
-   (2.4 GB of it per run; the IrradianceCache gather takes 116 ms against 0.7-0.9 ms on RADV). Was: 8-11 fps in the world; then the standard measurement (AGENTS.md "Performance
-   measurements"). First: three of the last four runs (202438, 204004, 204437) spent 780-930 ms of GPU per
-   frame in the world (about 1 fps) against 94 ms in 201909, with or without the BCPack tables
-   (`docs/learnings/windows-nvidia.md` "BCPack textures with the tables").
+6. **Performance (M2).** ~1.2 fps in the world with real data (the 8-11 fps runs read zeros; learnings "Where
+   the GPU time goes in the world"; the IrradianceCache gather takes 116 ms against 0.7-0.9 ms on RADV). The
+   first measurement is done: exported memory, every title chunk, reads at 21-27 GB/s (winmem-probe `gpu-bw`),
+   hence 6a. After 6a: the standard measurement (AGENTS.md "Performance measurements") in the house scene with
+   `VKB_CHECKPOINTS=0`, then what the gpuprof attribution shows next.
 
 ### Phase 0: feasibility probes (no game)
 - **Goal:** a go/no-go per risk before writing port code.
