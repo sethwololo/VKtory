@@ -20,3 +20,6 @@ $VKTORY_BIN = Join-Path $VKTORY_DATA 'bin\current'
 
 # Parallel jobs for builds and whole-store shader translation. Leave cores free while you measure.
 $VKTORY_JOBS = 6
+
+# Optional: the BCPack format's tables file (docs/asset-policy.md). Without it BCPack textures are noise.
+# $VKTORY_BCPACK_TABLES = Join-Path $VKTORY_DATA 'bcpack-tables.bin'

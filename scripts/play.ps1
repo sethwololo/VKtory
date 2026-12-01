@@ -52,6 +52,16 @@ $settings = @{
     # vk.log (vkback host.rs, checkpoint.rs). Costs CPU and GPU time: -Extra @{VKB_CHECKPOINTS='0'} for performance runs.
     VKB_CHECKPOINTS = '1'
 }
+# BCPack textures need the format's tables (docs/asset-policy.md); without them they decode to noise and dark
+# surfaces. The file is yours and never ships: set $VKTORY_BCPACK_TABLES in your config (or the variable itself).
+$tables = Get-Variable -Name VKTORY_BCPACK_TABLES -ValueOnly -ErrorAction SilentlyContinue
+if (-not $env:VICTORY_BCPACK_TABLES -and $tables) {
+    Assert-Path $tables 'the BCPack tables file (VKTORY_BCPACK_TABLES)'
+    $settings.VICTORY_BCPACK_TABLES = $tables
+}
+if (-not $env:VICTORY_BCPACK_TABLES -and -not $settings.VICTORY_BCPACK_TABLES -and -not $Extra.VICTORY_BCPACK_TABLES) {
+    Write-Warning 'no BCPack tables (VKTORY_BCPACK_TABLES unset): BCPack textures will be noise'
+}
 $config = Join-Path $VKTORY_ROOT 'victory.toml'
 if (-not $env:VICTORY_CONFIG -and (Test-Path $config)) { $settings.VICTORY_CONFIG = $config }
 foreach ($k in $Extra.Keys) { $settings[$k] = $Extra[$k] }
