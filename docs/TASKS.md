@@ -775,7 +775,9 @@ without F9: create `<run>\shot.req`; a stuck run's stacks: `cdbX64 -p <pid> -c "
    balcony shots); the control run without them (204437, same build) has it again. Open: the public justification and how players get the file ("BCPack tables from the
    player's own files"); which BC7 dictionary index reading the console uses (a one-pixel lead,
    `docs/learnings/windows-nvidia.md` "BCPack textures with the tables").
-2. **The read fault that still loses the device.**
+2. **The read fault that still loses the device.** *Done 2026-12-01:* it was vkback's own overlay shader
+   (present/blend.frag): helper lanes outside the panel read 4 GiB past its buffer; fixed by a bounds check
+   (learnings "The read fault was vkback's overlay shader"). The notes below are the hunt that led there.
    - **Goal:** no device loss in a 5-minute world run.
    - **Known:** runs 195652, 201147, 202438: `READ_INVALID` at GPU 0x66_4a7e_f000 / 0x67_31a6_0000 (vkback's
      own objects, 0x60-0x67xx_xxxx on NVIDIA) or 0x11eab6000 (driver-internal), each with an

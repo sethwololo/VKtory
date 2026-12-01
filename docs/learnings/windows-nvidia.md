@@ -492,3 +492,25 @@ disabled itself here (internal error) and then crashed; it is no help with descr
   range as runs 201147 and 211125). Not named yet: the Aftermath Monitor writes debug info only for shaders compiled
   while it runs, and this one came from the pipeline cache. Next: one run with vkback's and the driver's shader
   caches off, so the dump maps to a store shader.
+
+## The read fault was vkback's overlay shader (2026-12-01) - *Solid* (fault named, address explained, fixed)
+
+- **Named:** with the driver's shader cache off (NVIDIA App, "Shader Cache Size: Disabled") and vkback's skipped
+  (`MESA_VK_TRACE=1`), the Aftermath Monitor wrote debug info, and `nv-aftermath-format -D <DebugInfo> -B <folder>`
+  with vkback's own helper SPIR-V (`greenfield/target/**/out/*.spv`) mapped the fault to `frag.10000.spv:71` of
+  `present/blend.frag`, the "Compiling shaders N/M" overlay: its read of the panel's pixel by device address.
+  Mapping against the store's 816 fragment shaders said "No mapping": the culprit was not a title shader.
+- **Why:** the panel buffer was at `0x42c2000` (logged), the fault at `0x1_042c_1000` = buffer + 0xFFFF_F000: an
+  index of -1 taken as 2^32 - 1. The scissor keeps covered pixels inside the panel, but the 2x2 quads on its edge
+  have helper lanes outside it when the panel starts on an odd row (y = 1440 - 36 - 27 = 1377 at 2560x1440): their
+  `q.y` is -1. NVIDIA executes the helper lanes' load and faults on the unbound address; RADV does not fault on
+  unbound reads, so Linux never showed it.
+- **Why "1 run in 5" and the earlier leads:** the overlay is drawn only while the renderer waits for shaders, so
+  warm runs rarely drew it and cold ones at every world entry; the losses came "after a list's end, no checkpoint
+  passed" because the present carries no checkpoints; the 0x67_3xxx and 0x1_042c addresses are the panel's
+  address + 4 GiB in each run. *Superseded:* the leads on freed images, title addresses past the window and mesh
+  shaders in the sections above.
+- **Fix:** blend.frag reads only inside the panel (its height is in the push constants now) and writes transparent
+  elsewhere. Two cold runs with the overlay shown, no loss (20261201-083407, 084409); the two cold runs before the
+  fix both lost the device (080929 at present 854, 082216 at present 123).
+- Class to watch: vkback's own shaders that read by address must not form out-of-range addresses in helper lanes.
