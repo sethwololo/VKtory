@@ -147,6 +147,18 @@ impl VulkanBackend {
     /// storage 16, uniform 64; with one alignment for all, every shader view off 64 bytes took an exact copy
     /// (`exact_view`), its 256 MiB filled entering the world and the views past it were null (Windows runs
     /// 2026-11-30: 1.7 million "without room for a copy" in 3 minutes, a black world at 2 fps).
+    /// A root view's device address as pushed (`push_one`), counted loudly when it is not on 4 bytes: the
+    /// programs read it with 4-byte aligned loads (dxil-spirv's root descriptors), and on NVIDIA a misaligned
+    /// load is a "Shader Instruction Error" that loses the device (crash dump of run 20261201-000107, a mesh
+    /// draw). Buffer views off 4 bytes get an exact copy (`write_buffer`); root views have none yet.
+    pub(crate) fn root_view_aligned(&mut self, c: char, slot: u32, d: u64) -> u64 {
+        if d % 4 != 0 {
+            let pipe = self.rec.cur_pipeline;
+            self.fail("root view not on 4 bytes (misaligned loads)", || format!("pipeline {pipe:#x} {c}{slot} at {d:#x}"));
+        }
+        d
+    }
+
     pub(crate) fn view_align(&self, cbv: bool) -> u64 {
         let l = &self.d.limits;
         let storage = l.min_storage_buffer_offset_alignment.max(4);

@@ -389,3 +389,19 @@ disabled itself here (internal error) and then crashed; it is no help with descr
   setup-job checkpoints included. So the faulting shader is in neither a title op nor a `record_setup` job.
   What has no checkpoint yet: the present (present.rs, the scale shader in present/scale.rs), which runs after
   each frame's lists. Next: a checkpoint in the present's command buffer.
+- **The crash dump names the shaders (devfault.bin, 99137c1):** the VK_EXT_device_fault vendor binary minus its
+  56-byte Vulkan header is an Aftermath `.nv-gpudmp`; Nsight Graphics' `nv-aftermath-format -j` decodes it
+  (docs/tools.md). Two losses so far, both at world entry (presents 930 and 901, like most earlier ones,
+  862-930):
+  - run 20261201-000107: two faulted warps, both "Shader Instruction Error" (an instruction failed, not a read
+    at a bad address: no `READ_INVALID` that time), in two mesh shaders. The executing Aftermath marker is our
+    checkpoint 235101: a G-buffer draw with mesh `792314eae4f7da777a79d771cf238e15`.
+  - run 20261201-002144: four faulted warps, all "Shader Instruction Error", in four mesh shaders (checkpoint:
+    a draw with mesh `d27a28b2a81e6227506fb7da330ec22e`).
+  So it is mesh shaders as a class, not one program. Ruled out by measurement or by reading mesh `792314ea`'s
+  SPIR-V: derivative execution modes (validation's 10153 is another shader), `SetMeshOutputs` (once, uniform,
+  128/128), triangle indices (out-of-range ones become (0,0,0)), shared memory (none), reads past the title
+  window (none counted), root views off 4 bytes (vkback now counts them loudly, `root_view_aligned`: none in
+  run 002144). The dump's "Shader mapping" is empty; the faulting instruction needs the shaders' binaries and
+  debug info, which the Aftermath Monitor (`nv-aftermath-monitor.exe`, settings need administrator rights)
+  or the Aftermath SDK (bundled with Nsight Graphics) record.

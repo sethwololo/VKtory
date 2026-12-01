@@ -2594,7 +2594,7 @@ impl VulkanBackend {
                 ('s', 255) => self.strides.as_ref().map(|b| b.addr),
                 _ => match self.rec.root_view(stage, *slot) {
                     Some(a) => match self.tm.as_ref().and_then(|t| t.device_address(a)) {
-                        Some(d) => Some(d),
+                        Some(d) => Some(self.root_view_aligned(*c, *slot, d)),
                         None => {
                             self.fail("root view over memory that is not committed", || format!("{c}{slot} = {a:#x}"));
                             None

@@ -795,6 +795,10 @@ without F9: create `<run>\shot.req`; a stuck run's stacks: `cdbX64 -p <pid> -c "
      checkpoint reached: the faulting shader is in vkback's own work between lists (setup jobs: fills, GPU
      detile, clears; or the present), not a title program. Run 232110 with setup checkpoints (2b8789a): not a
      setup job either. Next: a checkpoint in the present's command buffer (present.rs, present/scale.rs).
+   - *2026-12-01, crash dumps (99137c1):* the losses are "Shader Instruction Error" in **mesh shaders**
+     (several per loss, at world entry); ruled out: derivatives, SetMeshOutputs, indices, shared memory, root
+     views off 4 bytes. Next: the Aftermath Monitor with shader binaries + debug info, so the dump names the
+     faulting instruction (learnings "The crash dump names the shaders").
 3. **A validation run on Windows.**
    - **Goal:** the Khronos layer's errors on NVIDIA that upstream's list (above, "Vulkan validation errors")
      does not have; each is a device-loss or wrong-picture candidate here.
