@@ -389,6 +389,8 @@ disabled itself here (internal error) and then crashed; it is no help with descr
   setup-job checkpoints included. So the faulting shader is in neither a title op nor a `record_setup` job.
   What has no checkpoint yet: the present (present.rs, the scale shader in present/scale.rs), which runs after
   each frame's lists. Next: a checkpoint in the present's command buffer.
+- *Superseded 2026-12-01 (next bullets but one): these mesh-shader losses were made by the diagnostics' own
+  `ENABLE_SHADER_ERROR_REPORTING`, not by the read fault.*
 - **The crash dump names the shaders (devfault.bin, 99137c1):** the VK_EXT_device_fault vendor binary minus its
   56-byte Vulkan header is an Aftermath `.nv-gpudmp`; Nsight Graphics' `nv-aftermath-format -j` decodes it
   (docs/tools.md). Two losses so far, both at world entry (presents 930 and 901, like most earlier ones,
@@ -415,3 +417,16 @@ disabled itself here (internal error) and then crashed; it is no help with descr
   of a loaded value (operands come from BindlessCBV, SSBO and raw-pointer root-view loads). Also ruled out: CBV
   tables outside the CBV heap (vkback now counts them loudly, `cbv_table_word`: none), local arrays (none).
   The dumps hold no SASS ("Shader Instructions Hash: 0"), so the failing machine instruction is not known yet.
+- **The every-run losses of 99137c1-d584574 were the diagnostics' `ENABLE_SHADER_ERROR_REPORTING` (2026-12-01):**
+  from 99137c1 on, every run (7 of 7) lost the device at world entry (presents 850-930), always "Shader
+  Instruction Error" in mesh shaders and never a `READ_INVALID`; before it, about 1 run in 5 lost the device, with
+  `READ_INVALID`. The same build with `VKB_CHECKPOINTS=0` (no diagnostics config) reached the world without a
+  loss (run 004357), and so did the diagnostics without that one flag (run 004550). So the flag turns shader
+  errors the GPU otherwise tolerates into device losses. umem now leaves it out; the crash dump, checkpoints,
+  shader debug info and resource tracking stay on in `play.ps1`.
+  - Left open: mesh `56a84ca7…` and `adb3ace5…` (and more) do something NVIDIA counts as a shader instruction error
+    (undefined behaviour, tolerated): worth finding later with the flag on purpose.
+  - The read fault (`READ_INVALID` at addresses nothing was bound to, ~1 run in 5) is the device loss to chase;
+    its next crash dump names its shader.
+  - Three runs right after the upstream merge (f2707cd-fd41a97) lost the device early (presents 896, 27 and 3,
+    the last one with the validation layer): too few to blame the merge; watch it.

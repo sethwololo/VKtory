@@ -611,8 +611,9 @@ impl Memory {
                 if va_report { dci = dci.push_next(&mut vaf); }
                 if report { dci = dci.push_next(&mut report_ci); }
                 let mut diag_ci = vk::DeviceDiagnosticsConfigCreateInfoNV::default().flags(vk::DeviceDiagnosticsConfigFlagsNV::ENABLE_SHADER_DEBUG_INFO
-                    | vk::DeviceDiagnosticsConfigFlagsNV::ENABLE_RESOURCE_TRACKING | vk::DeviceDiagnosticsConfigFlagsNV::ENABLE_AUTOMATIC_CHECKPOINTS
-                    | vk::DeviceDiagnosticsConfigFlagsNV::ENABLE_SHADER_ERROR_REPORTING);
+                    | vk::DeviceDiagnosticsConfigFlagsNV::ENABLE_RESOURCE_TRACKING | vk::DeviceDiagnosticsConfigFlagsNV::ENABLE_AUTOMATIC_CHECKPOINTS);
+                // Not ENABLE_SHADER_ERROR_REPORTING: it makes errors the GPU otherwise tolerates lose the device, every run at
+                // world entry in mesh shaders (runs 20261201-000107..003706; off in 004357: no loss). learnings windows-nvidia.md.
                 if diag_on { dci = dci.push_next(&mut diag_ci); }
                 let device = instance.create_device(pdev, &dci, None)?;
                 (device, want_pw && pid.present_id == vk::TRUE && pwait.present_wait == vk::TRUE)

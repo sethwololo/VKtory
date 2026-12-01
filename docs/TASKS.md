@@ -799,6 +799,9 @@ without F9: create `<run>\shot.req`; a stuck run's stacks: `cdbX64 -p <pid> -c "
      (several per loss, at world entry); ruled out: derivatives, SetMeshOutputs, indices, shared memory, root
      views off 4 bytes. Next: the Aftermath Monitor with shader binaries + debug info, so the dump names the
      faulting instruction (learnings "The crash dump names the shaders").
+   - *Superseded 2026-12-01:* those mesh-shader losses came from the diagnostics' `ENABLE_SHADER_ERROR_REPORTING`
+     (every run with it, none without; umem leaves it out now). Back to the `READ_INVALID` (~1 run in 5); with the
+     crash dump on, its next loss names the shader.
 3. **A validation run on Windows.**
    - **Goal:** the Khronos layer's errors on NVIDIA that upstream's list (above, "Vulkan validation errors")
      does not have; each is a device-loss or wrong-picture candidate here.
