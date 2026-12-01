@@ -155,6 +155,8 @@ impl Drop for SendAfter<'_> {
 /// A flush prepared under the state lock (`prepare`) and sent without it (`send`).
 pub(crate) struct Batch {
     n: u64,
+    /// Copies between masters and replicas, made before the binds (`replica`).
+    copies: Vec<crate::replica::Copy>,
     groups: Vec<(vk::Buffer, Vec<vk::SparseMemoryBind>)>,
     waits: Vec<vk::Semaphore>,
     wvals: Vec<u64>,
@@ -423,7 +425,7 @@ impl Memory {
             let _t = crate::span!("bind flush: reap");
             self.reap(st);
         }
-        if st.pending.is_empty() && !force {
+        if st.pending.is_empty() && st.pending_copies.is_empty() && !force {
             // Nothing queued: the flag may go once every prepared flush was sent (each publish
             // runs under this lock, after the check).
             let taken = o.taken.load(Ordering::Acquire);
@@ -433,6 +435,7 @@ impl Memory {
             return;
         }
         let pending = std::mem::take(&mut st.pending);
+        let copies = std::mem::take(&mut st.pending_copies);
         st.pending_ranges.clear();
         let mut groups: Vec<(vk::Buffer, Vec<vk::SparseMemoryBind>)> = Vec::new();
         let queued = pending.len();
@@ -451,7 +454,7 @@ impl Memory {
         // Number and outbox change together under the state lock, so the outbox is in number order.
         o.taken.store(n, Ordering::Release);
         o.mark_dirty();
-        crate::lockwait::lock(&o.outbox).unwrap().push_back(Batch { n, groups, waits, wvals, after, queued, sent });
+        crate::lockwait::lock(&o.outbox).unwrap().push_back(Batch { n, copies, groups, waits, wvals, after, queued, sent });
         st.stats.bind_flushes += 1;
         st.stats.binds_queued += queued as u64;
         st.stats.binds_sent += sent as u64;
@@ -474,8 +477,22 @@ impl Memory {
                 let Some(b) = crate::lockwait::lock(&o.outbox).unwrap().pop_front() else { break };
                 let infos: Vec<_> = b.groups.iter().map(|(buf, v)| vk::SparseBufferMemoryBindInfo::default().buffer(*buf).binds(v)).collect();
                 let (sig, svals) = ([o.tl], [b.n]);
-                let mut tsi = vk::TimelineSemaphoreSubmitInfo::default().wait_semaphore_values(&b.wvals).signal_semaphore_values(&svals);
-                let bi = [vk::BindSparseInfo::default().wait_semaphores(&b.waits).buffer_binds(&infos).signal_semaphores(&sig).push_next(&mut tsi)];
+                // The flush's copies first (`replica`): they wait for what the binds waited for, and the binds
+                // wait for them, so a bind pointing at a replica never runs before its bytes are there.
+                let (mut waits, mut wvals) = (b.waits.clone(), b.wvals.clone());
+                if !b.copies.is_empty() {
+                    let mut c = crate::lockwait::lock(&self.copier).unwrap();
+                    match c.as_mut().map(|c| unsafe { c.submit(&self.device, self.sparse_queue, &b.copies, &b.waits, &b.wvals, b.n) }) {
+                        Some(Ok(())) => {
+                            waits = vec![c.as_ref().unwrap().tl];
+                            wvals = vec![b.n];
+                        }
+                        Some(Err(e)) => { crate::loud::fail("umem: replica copies not submitted (the pages bound to them hold no data)", || format!("flush {}: {} copies: {e}", b.n, b.copies.len())); }
+                        None => { crate::loud::fail("umem: replica copies without a copier", || format!("flush {}: {} copies", b.n, b.copies.len())); }
+                    }
+                }
+                let mut tsi = vk::TimelineSemaphoreSubmitInfo::default().wait_semaphore_values(&wvals).signal_semaphore_values(&svals);
+                let bi = [vk::BindSparseInfo::default().wait_semaphores(&waits).buffer_binds(&infos).signal_semaphores(&sig).push_next(&mut tsi)];
                 let r = {
                     let _t = crate::span!("bind flush: vkQueueBindSparse");
                     unsafe { self.device.queue_bind_sparse(self.sparse_queue, &bi, vk::Fence::null()) }

@@ -16,6 +16,7 @@ use std::sync::atomic::Ordering::Relaxed;
 mod binds;
 pub mod switches;
 mod mapping;
+mod replica;
 pub mod loud;
 pub mod timeline;
 pub mod os;
@@ -341,6 +342,9 @@ struct State {
     /// The caller's own address space (start -> end, merged; [`Memory::host_range`]): never a title
     /// address, so no shader reaches it and the title window need not hold it.
     host: BTreeMap<usize, usize>,
+    /// VRAM replicas of title pages (`replica`), and the copies the next flush makes before its binds.
+    replicas: replica::Replicas,
+    pending_copies: Vec<replica::Copy>,
 }
 
 impl State {
@@ -370,7 +374,8 @@ impl State {
         State { next_block: 0, next_chunk: 0, blocks: HashMap::new(), maps: BTreeMap::new(), chunks: HashMap::new(),
             pools: HashMap::new(), windows: HashMap::new(), pending: Vec::new(), pending_ranges: BTreeMap::new(), graveyard: Vec::new(),
             by_kind: Default::default(), stats: Stats::default(),
-            busy: BTreeMap::new(), busy_chunks: HashMap::new(), stale: BTreeMap::new(), stale_age: std::collections::VecDeque::new(), stale_count: 0, lazy_now: false, host: BTreeMap::new() }
+            busy: BTreeMap::new(), busy_chunks: HashMap::new(), stale: BTreeMap::new(), stale_age: std::collections::VecDeque::new(), stale_count: 0, lazy_now: false, host: BTreeMap::new(),
+            replicas: replica::Replicas::new(None, 0), pending_copies: Vec::new() }
     }
 }
 
@@ -387,6 +392,8 @@ pub struct Memory {
     /// VK_KHR_present_id and VK_KHR_present_wait enabled with their features (full_features, offered).
     present_wait: bool,
     sparse_queue: vk::Queue,
+    /// The copies of bind flushes (`replica`; None: no replicas).
+    copier: Mutex<Option<replica::Copier>>,
     /// Binds ordered against the reader's GPU work (`binds`).
     order: binds::Order,
     device_bias: std::sync::atomic::AtomicU64,
@@ -632,6 +639,7 @@ impl Memory {
                 Some(b) => device.get_device_queue(b, 0),
                 None => return Err(Error::Setup("no queue family for sparse binds".into())),
             };
+            let copier = if replica::budget() > 0 { bind_qf.and_then(|b| replica::Copier::new(&device, b).ok()) } else { None };
             let order = binds::Order::new(&device)?;
             let mp = instance.get_physical_device_memory_properties(pdev);
             type F = vk::MemoryPropertyFlags;
@@ -649,13 +657,19 @@ impl Memory {
             let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut p11);
             instance.get_physical_device_properties2(pdev, &mut p2);
             let max_bo = cfg.max_bo.min(p11.max_memory_allocation_size) / PAGE * PAGE;
+            // Replicas: device-local memory without CPU access (an unexported allocation, `replica`).
+            let replica_ty = find(F::DEVICE_LOCAL, F::HOST_VISIBLE);
             let m = Memory {
-                cfg, _entry: entry, instance, pdev, device, exporter, queue_family: qf, has_budget, capture_replay, present_wait, sparse_queue, order, device_bias: 0.into(),
+                cfg, _entry: entry, instance, pdev, device, exporter, queue_family: qf, has_budget, capture_replay, present_wait, sparse_queue, copier: Mutex::new(copier), order, device_bias: 0.into(),
                 types, heaps, max_bo, lookup: Lookup::new(), state: Mutex::new(State::new()), idle: Condvar::new(),
                 held: Default::default(), used: Default::default(),
             };
             // Windows: the title windows first (the driver places its own mappings anywhere not held) and the
             // check of the out-of-spec behaviours umem relies on there (selftest.rs).
+            {
+                let on = m.copier.lock().unwrap().is_some();
+                crate::lockwait::lock(&m.state).unwrap().replicas = replica::Replicas::new(replica_ty.filter(|_| on), replica::budget());
+            }
             #[cfg(windows)]
             m.self_test()?;
             Ok(m)
@@ -1318,6 +1332,8 @@ impl Drop for Memory {
             self.device.device_wait_idle().ok();
             self.reap_all(&mut st);
             for (_, w) in st.windows.drain() { self.device.destroy_buffer(w.buffer, None); }
+            st.replicas.destroy(&self.device);
+            if let Some(mut c) = self.copier.lock().unwrap().take() { c.destroy(&self.device); }
             self.order.destroy(&self.device);
             drop(st);
             self.device.destroy_device(None);
