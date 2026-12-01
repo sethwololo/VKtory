@@ -152,6 +152,7 @@ extern "C" fn init(args: *mut c_void) -> i32 {
     let mut cfg = Config::default();
     // vkback renders on this device: every feature, and the surface extensions.
     cfg.full_features = true;
+    cfg.gpu_crash_info = vkback::host::checkpoints_on();
     if c.a[1] != 0 { cfg.vram_limit = Some(c.a[1]); }
     if c.a[2] != 0 { cfg.chunk_size = c.a[2]; }
     cfg.log = std::sync::Arc::new(|s| eprintln!("umem: {s}"));

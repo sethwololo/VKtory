@@ -129,6 +129,9 @@ pub struct Config {
     /// `TITLE_VRAM_MAX`). For callers that still read the memory with the CPU (VRAM reads: 0.01 GB/s).
     /// Pools keep the kind they are created with (their creator chooses).
     pub force_kind: Option<Kind>,
+    /// NVIDIA's crash diagnostics (VK_NV_device_diagnostics_config: shader debug info, resource tracking): a device
+    /// loss's vendor binary then names the shader (vkback `VKB_CHECKPOINTS`, host.rs `report_fault`).
+    pub gpu_crash_info: bool,
     pub log: LogFn,
 }
 impl Default for Config {
@@ -142,6 +145,7 @@ impl Default for Config {
             device_index: None,
             full_features: false,
             force_kind: None,
+            gpu_crash_info: false,
             log: Arc::new(|s| eprintln!("umem: {s}")),
         }
     }
@@ -540,6 +544,7 @@ impl Memory {
                 let mut depth_clip = vk::PhysicalDeviceDepthClipEnableFeaturesEXT::default();
                 let mut border = vk::PhysicalDeviceCustomBorderColorFeaturesEXT::default();
                 let mut fault = vk::PhysicalDeviceFaultFeaturesEXT::default();
+                let mut diag = vk::PhysicalDeviceDiagnosticsConfigFeaturesNV::default();
                 let mut image64 = vk::PhysicalDeviceShaderImageAtomicInt64FeaturesEXT::default();
                 let mut exts = exts.clone();
                 let mut g2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut g11).push_next(&mut g12).push_next(&mut g13);
@@ -585,6 +590,8 @@ impl Memory {
                 // Which draw or dispatch a device loss stopped at (vkback checkpoint.rs, `VKB_CHECKPOINTS`): NVIDIA
                 // only. No feature struct; nothing costs until a checkpoint is recorded.
                 if has(ash::nv::device_diagnostic_checkpoints::NAME) { exts.push(ash::nv::device_diagnostic_checkpoints::NAME.as_ptr()); }
+                let diag_on = cfg.gpu_crash_info && has(ash::nv::device_diagnostics_config::NAME);
+                if diag_on { exts.push(ash::nv::device_diagnostics_config::NAME.as_ptr()); g2 = g2.push_next(&mut diag); }
                 // 64-bit atomics on image storage: translated programs use them (VUID-RuntimeSpirv-None-06288).
                 if has(ash::ext::shader_image_atomic_int64::NAME) { exts.push(ash::ext::shader_image_atomic_int64::NAME.as_ptr()); g2 = g2.push_next(&mut image64); }
                 // Every queried feature stays on, robustBufferAccess included: robustBufferAccess2 requires it
@@ -603,6 +610,10 @@ impl Memory {
                 let mut dci = vk::DeviceCreateInfo::default().queue_create_infos(&qci).enabled_extension_names(&exts).push_next(&mut g2);
                 if va_report { dci = dci.push_next(&mut vaf); }
                 if report { dci = dci.push_next(&mut report_ci); }
+                let mut diag_ci = vk::DeviceDiagnosticsConfigCreateInfoNV::default().flags(vk::DeviceDiagnosticsConfigFlagsNV::ENABLE_SHADER_DEBUG_INFO
+                    | vk::DeviceDiagnosticsConfigFlagsNV::ENABLE_RESOURCE_TRACKING | vk::DeviceDiagnosticsConfigFlagsNV::ENABLE_AUTOMATIC_CHECKPOINTS
+                    | vk::DeviceDiagnosticsConfigFlagsNV::ENABLE_SHADER_ERROR_REPORTING);
+                if diag_on { dci = dci.push_next(&mut diag_ci); }
                 let device = instance.create_device(pdev, &dci, None)?;
                 (device, want_pw && pid.present_id == vk::TRUE && pwait.present_wait == vk::TRUE)
             } else {

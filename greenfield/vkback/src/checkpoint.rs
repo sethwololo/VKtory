@@ -16,8 +16,7 @@ const RING: usize = 1 << 17;
 
 /// `VKB_CHECKPOINTS=1`.
 pub(crate) fn on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::envc!("VKB_CHECKPOINTS").is_ok_and(|v| v == "1"))
+    crate::host::checkpoints_on()
 }
 
 /// The checkpoint functions, with `VKB_CHECKPOINTS=1` on a device that enabled them (umem `has_checkpoints`).

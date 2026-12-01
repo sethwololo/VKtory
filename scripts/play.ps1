@@ -48,6 +48,9 @@ $settings = @{
     VKB_LIVE_SHOT = (Join-Path $D 'shot')
     VKB_STATS = '1'
     VICTORY_KEYS_FILE = (Join-Path $D 'keys.txt')
+    # NVIDIA crash diagnostics: a device loss leaves <run>\devfault.bin (Nsight Graphics) and its last checkpoints in
+    # vk.log (vkback host.rs, checkpoint.rs). Costs CPU and GPU time: -Extra @{VKB_CHECKPOINTS='0'} for performance runs.
+    VKB_CHECKPOINTS = '1'
 }
 $config = Join-Path $VKTORY_ROOT 'victory.toml'
 if (-not $env:VICTORY_CONFIG -and (Test-Path $config)) { $settings.VICTORY_CONFIG = $config }

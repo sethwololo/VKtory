@@ -228,6 +228,14 @@ after every game run"). `tools/play.sh` runs it when the game exits (`LOUD_ISSUE
 - **Where:** umem `bindlog.rs`; vkback `imgmake.rs` (place), `placed.rs` `retire_image` (retire), `lib.rs`
   retire loop (free). Learnings windows-nvidia.md "The read fault".
 
+### Which shader a device loss stopped in (VKB_CHECKPOINTS, devfault.bin; NVIDIA)
+- **Answers:** after a device loss, the last checkpoint each pipeline stage passed (`vkback: checkpoint at` lines
+  in vk.log: the title op with its pipeline and shaders, or the setup job's source line) and the driver's crash
+  dump `<run>\devfault.bin` (VK_EXT_device_fault vendor binary with VK_NV_device_diagnostics_config on: shader
+  debug info, resource tracking), to open in Nsight Graphics.
+- **On by default in `scripts\play.ps1`** (`VKB_CHECKPOINTS=1`); performance runs set it to 0.
+- **Where:** vkback `checkpoint.rs`, `host.rs` (`checkpoints_on`, `report_fault`); umem `Config::gpu_crash_info`.
+
 ## Translator and fork review
 
 ### Whole-store DXIL diff between two translator builds (uprev/xl/ab.sh) — standard pre-run check for translator changes
