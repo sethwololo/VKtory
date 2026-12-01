@@ -15,6 +15,9 @@ Every number below comes from this machine. Probes: `greenfield/tools/winmem-pro
 - **The world runs at ~1.2 fps (~810 ms of GPU a frame) because every title chunk is exported**, and any export
   reads at 21-27 GB/s against 199 GB/s unexported on the 4090 (below, winmem-probe `gpu-bw`). The fix under way is
   VRAM replicas (TASKS 6a).
+- **The costliest dispatches (the GI gathers, the BVH copy) read and write write-combined memory** (the 0x2404 heap
+  and the pool's write-combined space), which the title's CPU also writes every frame; the pool's 0x2004 pages hardly
+  appear (below, "Where the hot dispatches' memory lives"). Replicas must carry CPU writes over for that memory.
 - The read fault that lost the device was vkback's own overlay shader (`present/blend.frag`, efd5e6f; below,
   "The read fault was vkback's overlay shader").
   *Superseded 2026-12-01:* "8-11 fps in some runs and about 1 fps in others, cause not measured" (the 8-11 fps
@@ -488,7 +491,8 @@ disabled itself here (internal error) and then crashed; it is no help with descr
   budget; 43,564 more past it) and leaving the CPU on the RAM master hung the GPU twice ("Device state: Hung",
   runs 012332 and 013021): first one flush with 6 GB of copies and ~170k binds; then, in 256 MiB steps a present,
   14 presents into the sweep. Likely (not proved): the title reads GPU-written results (the BVH builder's sizes,
-  indirect counts) from the stale master and asks for runaway work. So the replica design needs its way back
+  indirect counts) from the stale master and asks for runaway work. *Superseded 2026-12-01:* not proved; see "Where the
+  hot dispatches' memory lives" (the experiment replicated the coherent heaps too). So the replica design needs its way back
   (GPU -> master) before any measurement; the payoff stays estimated from the bandwidth (8.6x) and the gather.
 - **Page protection has three owners already:** victory-gpu's guards (watch.rs, read-only blocks for the texture
   write watch, umem ranges included), the title's own `VirtualProtect` (hostmem.rs), and the CPU probe
@@ -521,3 +525,36 @@ disabled itself here (internal error) and then crashed; it is no help with descr
   elsewhere. Two cold runs with the overlay shown, no loss (20261201-083407, 084409); the two cold runs before the
   fix both lost the device (080929 at present 854, 082216 at present 123).
 - Class to watch: vkback's own shaders that read by address must not form out-of-range addresses in helper lanes.
+
+## Where the hot dispatches' memory lives, and replicas of it (2026-12-01) - *Partial* (one run each; frames not comparable 1:1)
+
+Build a36c376 (step 1) and a36c376 plus a local experiment patch (step 2, not kept). House scene, gpuprof plus the
+per-op binding dump (`VKB_WATCH='0:0' VKB_WATCH_SHADER=<hash prefixes>`, then `frames 1` in `<run>/shot.watch`).
+
+- **The title's address map** (the HLE's "title memory asked for as protection" lines, run 20261201-110707; the same in
+  101902): CPU view space 0x4 at 0x1_0000_0000 (24 GiB); view space 0x801 at 0x7_0000_0000 (24 GiB); heaps 0x22004 at
+  0xd_0000_0000 (1,172 MB) and 0xd_d2c0_0000 (563 MB); a write-combined heap 0x2404 at 0xd_4940_0000 (2,199 MB, XMem
+  flags 0x283, GPU-optimal bandwidth required); the pool's 0x2004 view space at 0xe_2080_0000 (6,236 MB); the pool's
+  write-combined view space 0x2404 at 0xf_ac20_0000 (3,378 MB). 0x22004 carries `PAGE_GRAPHICS_COHERENT` (0x20000,
+  winnt.h); 0x2004 and 0x2404 do not.
+- **The three costliest dispatches read and write write-combined memory, not the pool's 0x2004 pages** (run 110707,
+  their root-table views): `CS_IrradianceCache_GatherCopy` (114 ms) reads 16 MB and writes (UAV) 12 MB in the 0x2404
+  heap; `CS_Primary_GatherCopy` (60 ms) reads 10 MB and writes 6 MB there; `BVH_CopyForBVHUpdate` (73 ms over 56 ops)
+  writes 36 MB in the pool's write-combined space and reads 43 MB below 4 GiB and 5 MB in the 0x2404 heap. umem places
+  0x2404 memory as `Vram`, which is exported, so 21-27 GB/s (above). Consequence: replicas of the pool's 0x2004 pages
+  alone (the first scope of TASKS 6a) would not touch these dispatches.
+- **The title's CPU writes the write-combined buffers these dispatches read, every frame.** Replicating all their
+  views (2,026 pages, 126 MB; CPU views `PAGE_NOACCESS`, copy master -> replica after the submitted GPU work, then
+  the window rebind) ended at the first present: the title's code wrote 0xd_c6ab_f680 (a 0x550-byte parameter buffer
+  `BVH_CopyForBVHUpdate` reads) and took the access violation (run 112103). Write-combined memory is CPU-write memory:
+  its replica needs the CPU's writes carried over, not a way back on fault.
+- **The pages those dispatches write (UAV) were not touched by the CPU** in 45 s after replication (871 pages, 54 MB;
+  no fault, picture right; run 112610). `CS_Primary_GatherCopy` went from 59.8 to 32.2 ms;
+  `CS_IrradianceCache_GatherCopy` from 115 to 157 ms and `BVH_CopyForBVHUpdate` from 63 (42 ops) to 209 ms (64 ops).
+  The two profiled frames show different views (50,158 against 31,898 marks; the house view switches by itself) and
+  the gathers are indirect dispatches whose group count changes per frame, so only the direction for the Primary
+  gather is suggestive; no gain is claimed. A clean measure needs the ops' group counts beside their times.
+- *Superseded 2026-12-01:* "Likely: the title reads GPU-written results from the stale master" as the cause of the
+  hang in the experiment above (section "VRAM replicas: the experiment without coherence"). Not proved either way;
+  that experiment replicated every `GttCached` mapping, the coherent 0x22004 heaps included, where the title and the
+  GPU exchange data while both run.

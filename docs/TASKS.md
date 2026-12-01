@@ -999,9 +999,16 @@ without F9: create `<run>\shot.req`; a stuck run's stacks: `cdbX64 -p <pid> -c "
    reference; list what differs (`shot.req`). The user's save is past both; the house scene stands in until a new
    save reaches them.
 6a. **VRAM replicas for title memory (decided 2026-12-01, grilling; in progress; M2, next).** Phase A is done
-   (5c2b394). An experiment without coherence hung the GPU (the title reads GPU-written results from the stale
-   master), so phases B/C wait on one owner of page protection (victory-gpu `watch.rs` guards and their VEH, the
-   title's `VirtualProtect` in victory-hle `hostmem.rs`, `cpuprobe.rs`): grill that first.
+   (5c2b394). A second grilling (2026-12-01) planned one owner of page protection (`victory-gpu` `pageprot.rs`, layers
+   title / guard / replica, one VEH) for replicas of the pool's 0x2004 pages; a review then put two measurements first,
+   and they moved the target (learnings windows-nvidia.md, "Where the hot dispatches' memory lives"): the costliest
+   dispatches read and write **write-combined** memory (the 0x2404 heap, the pool's write-combined space), which the
+   title's CPU writes every frame, and the pool's 0x2004 pages hardly appear. Replicas of the pages those dispatches
+   write (UAV) ran 45 s with no CPU touch; replicas of the buffers they read ended at the title's next CPU write.
+   **Next: grill the write-combined design** (master + replica where the CPU's writes are carried to the replica
+   before the GPU uses them, e.g. the guards' write watch at 4 KiB parts, copied at each submission; pages both the CPU
+   and the GPU write; the coherent 0x22004 heaps stay out) before phases B/C, and measure with the dispatches' group
+   counts beside their times (the gathers are indirect).
    - **Goal:** the GPU reads and writes title pages at VRAM speed. Today every title chunk is exported (to map it at
      the title address) and any export runs at 21-27 GB/s against 199 GB/s (winmem-probe `gpu-bw`): ~1 fps.
    - **Design (upstream's memory-placement.md "Refinement", built in issue #17's fork):** per 64 KiB pool page, a
