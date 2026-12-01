@@ -189,6 +189,11 @@ impl VulkanBackend {
     /// is copied before the next op (`exact_copy_due`). An unordered view's home is written back
     /// after each op (`exact_write_back`). Over no title memory, too large or without room: null.
     pub(crate) fn exact_view(&mut self, index: u32, key: Key) {
+        if key.len == 0 {
+            // A view of 0 bytes: every access is out of range on the console (reads 0), as the null descriptor.
+            self.note("buffer view of 0 bytes (null)", || format!("{:#x} {:?} view, slot {index}", key.addr, key.kind));
+            return;
+        }
         if self.tm.as_ref().and_then(|t| t.locate(key.addr)).is_none() {
             // Stale words (0x9, 0xd00000007 ...): no title memory there.
             if key.addr < 0x10000 {

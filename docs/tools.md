@@ -129,6 +129,13 @@ maintainer from reports; the owning or next agent fills in the exact commands.
   `VKB_STRICT=1` aborts on the first one.
 - **Where:** vkback `clampreport.rs` + `shaders/clamp.comp` (c20b90789).
 
+### Loud-error report at run end (loud-summary.py)
+`greenfield/tools/loud/loud-summary.py <run dir>` writes `<run>/loud.txt`: each loud kind with its hits, first-seen
+time and owner (a docs/TASKS.md heading that quotes the kind's text; open issues too with `GH_TOKEN` and
+`--issues`). A kind printed as UNKNOWN has no owner: open an issue with its text (AGENTS.md "Read the loud errors
+after every game run"). `tools/play.sh` runs it when the game exits (`LOUD_ISSUES=1` adds the issue lookup);
+`--strict` exits 3 when a kind has no owner. Matching rules are in the script's docstring.
+
 ### Rule-32 errors and strict mode (VKB_STRICT)
 - **Answers:** which title data or calls broke what our code expects in a run (unknown resources, uncommitted memory,
   address 0 handed to the GPU, unsupported views/copies, short title structs, unmapped formats/topologies, clamp.comp

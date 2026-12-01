@@ -67,10 +67,15 @@ run() {
 }
 
 echo "run folder $D (build $(cat "$B/commit.txt" 2>/dev/null || echo '?'))"
+rc=0
 if [ "${VKTORY_LOCK:-0}" = 1 ]; then
     export -f run autopress
     export B D
-    "$VKTORY_ROOT/tools/lock.sh" gpu play bash -c run
+    "$VKTORY_ROOT/tools/lock.sh" gpu play bash -c run || rc=$?
 else
-    run
+    run || rc=$?
 fi
+# Loud errors (AGENTS.md rule 9) of this run, each with its owner (a docs/TASKS.md item, or an open issue when
+# GH_TOKEN is set and LOUD_ISSUES=1): <run>/loud.txt. A kind printed as UNKNOWN has no owner: open an issue.
+python3 -I "$VKTORY_ROOT/greenfield/tools/loud/loud-summary.py" "$D" ${LOUD_ISSUES:+--issues} || true
+exit "$rc"

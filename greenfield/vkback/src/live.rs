@@ -505,6 +505,14 @@ impl Live {
                         // (51 such writes in heapsync/hs1, the heap's creations).
                         if let Create::DescriptorHeap { .. } = &c.create {
                             self.obj(c.made, e.seq);
+                            // The layout is made before the title creates its heap, so `heap_slots` is a constant:
+                            // checked here against the title's own count (shader-visible CBV/SRV/UAV heaps).
+                            if let Some(Kind::DescriptorHeap { kind: 0, count, flags, .. }) = self.objects.get(c.made, e.seq).map(|o| &o.kind) {
+                                if flags & 1 != 0 && *count > self.be.cfg.heap_slots {
+                                    let (count, slots) = (*count, self.be.cfg.heap_slots);
+                                    self.be.fail("descriptor heap larger than the layout (VKB_HEAP_SLOTS)", || format!("{count} slots, layout {slots}"));
+                                }
+                            }
                         }
                         // The table's shader list grew: the backend's view of it too.
                         self.sync_shaders();

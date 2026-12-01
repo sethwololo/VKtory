@@ -14,6 +14,8 @@ Ground rules that apply to every item:
   one scene). Compare interleaved runs of each build, and judge by frame time, not by one thread's time.
 - **Fail loudly.** A clamp, default, zero or skip of title data is either quoted console behaviour or a counted,
   logged error (see "Loud-fail counters" below). No silent fallbacks.
+- **A bug item names the commit it was seen on** (`Seen on:`). Before working on it, retest on current main:
+  a later fix may already have removed it.
 
 ---
 
@@ -183,7 +185,13 @@ to translate or compile new shaders are exempt and reported separately.
   title and our HLE read it through cached views at load. Planned: GTT master plus VRAM replica for pages the CPU
   rarely reads. Outside measurements (issue #9, another fork on a 9070): the 192 MB `0x280` pool is read by the CPU
   every frame (moving it to VRAM cost 36 -> 8.5 fps there), so it stays in GTT with at most a replica; of the main
-  pool 1,988 MB were never touched by the CPU and 4,248 MB were, which supports moving pages on first CPU touch. The image arena keeps 1.7-2.2 GB free inside its blocks (largest free range 138-256 MB), and
+  pool 1,988 MB were never touched by the CPU and 4,248 MB were, which supports moving pages on first CPU touch. The same reporter then built GTT master + VRAM replica in their fork (issue #17, prison cell, 9070): GPU-only
+  VRAM copies of pool pages the CPU never touched, the CPU keeps the RAM page, the card's view goes back to RAM on the
+  first CPU access. +16-21 % at 1080p/1440p (34.9 -> 42.2 fps), about 3 ms a frame per GB moved, nothing at 4K (no VRAM
+  left). Free VRAM is the limit: in the open world ~1.4 GB fit (+5-9 %), with tens of thousands of pages a minute going
+  back because DirectStorage rewrites them. The untouched pages are scattered (no 64 MB block without a CPU-touched
+  page), so the replica works per 64 KiB page. Open there: in ~4 % of returns the RAM page had changed before their
+  own write. The image arena keeps 1.7-2.2 GB free inside its blocks (largest free range 138-256 MB), and
   texture copies duplicate ~1.8 GB of title bytes.
 - **Start:** `greenfield/umem/src/lib.rs`, `crates/victory-hle/src/modules/umem.rs` (`TITLE_VRAM_MAX`),
   `greenfield/vkback/src/arena.rs`, `greenfield/vkback/src/residency.rs`; `docs/learnings/memory-placement.md`,
@@ -239,6 +247,8 @@ to translate or compile new shaders are exempt and reported separately.
 - **Known:** the lamp glare draws, so the light source exists; the projected or spot light contribution is missing.
   Not known whether it is a regression. Start with a capture of the bad frame, then look at spot/projected light
   passes.
+- **Seen on:** a build from 2026-11-29, before VKtory's first public commit. Not rechecked since; PR #19 (draws
+  without a render target) may have fixed it, so retest on current main first.
 - **Start:** `docs/learnings/running-the-game.md` (captures), `greenfield/vkback/src/pixprobe.rs`.
 
 ### Black world after long sessions
@@ -273,7 +283,7 @@ to translate or compile new shaders are exempt and reported separately.
 - **Goal:** the house scene runs under the Khronos validation layer with no errors, so the validation run
   (AGENTS.md "validation run") can demand zero instead of "nothing new".
 - **Known:** first baseline on 2026-11-30 (house, 52 world s; core checks, thread safety and shader checks, errors
-  only): 28 distinct errors (one fixed since). RADV accepts all of them today, which is why nothing looked wrong. Until each is fixed
+  only): 28 distinct errors (most fixed since by PRs #18-#28; what is left is listed). RADV accepts all of them today, which is why nothing looked wrong. Until each is fixed
   it stays on this list, and the validation run accepts only the errors listed here. Remove a line with its fix.
   - Thread safety: the live and submit threads use the same objects at the same time: a swapchain
     (`vkQueuePresentKHR` vs `vkAcquireNextImageKHR`) and a fence (`vkGetFenceStatus`/`vkResetFences` vs
@@ -281,12 +291,10 @@ to translate or compile new shaders are exempt and reported separately.
     `-Read`).
   - Features used but not enabled: compute shader derivatives (`VkShaderModuleCreateInfo-pCode-08740`, `-08742`),
     mesh/task shader derivatives (`RuntimeSpirv-meshAndTaskShaderDerivatives-10153`).
-  - Descriptor limits: every pipeline layout declares 8,388,608 storage buffers, 2 over the device limit
-    (`VkPipelineLayoutCreateInfo-descriptorType-03018`, `-03024`, `-03031`, `-pSetLayouts-03039`), and every stage
-    counts 20,971,520 resources against `maxPerStageResources` 8,388,606 (`VkGraphicsPipelineCreateInfo-layout-01688`,
-    `VkComputePipelineCreateInfo-layout-01687`, `VkRayTracingPipelineCreateInfoKHR-layout-03428`).
+  - Descriptor limits: every stage counts 12,910,592 resources against `maxPerStageResources` 8,388,606
+    (`VkGraphicsPipelineCreateInfo-layout-01688`, `VkComputePipelineCreateInfo-layout-01687`,
+    `VkRayTracingPipelineCreateInfoKHR-layout-03428`); owner "Descriptor heap as one array, not seven typed ones".
   - A 128 GiB buffer; the device maximum is 4 GiB (`VkBufferCreateInfo-size-06409`).
-  - Commands: a copy D32S8 to D32 (not size-compatible, `vkCmdCopyImage-srcImage-01548`).
   - Shared images: a DMA-BUF image bound to memory exported with another handle type
     (`vkBindImageMemory-memory-02728`, `VkExportMemoryAllocateInfo-handleTypes-09860`).
 - **Start:** the validation run in `docs/tools.md` ("Vulkan validation run"); `greenfield/vkback/src/dev.rs`
@@ -315,6 +323,25 @@ to translate or compile new shaders are exempt and reported separately.
 - **Start:** `docs/learnings/parity.md` ("Ranked gaps"), `greenfield/vkback/src/pipestate.rs`,
   `greenfield/vkback/src/viewdesc.rs`.
 
+### Descriptor heap as one array, not seven typed ones
+- **Goal:** the title's descriptor heap maps to Vulkan the way the console has it: one array whose slots hold any
+  kind of view, within the device's `maxPerStageResources` (8,388,606).
+- **Known:** the console's heap is plain memory (slot × 32 bytes) with no declared size and no types. Vulkan arrays are
+  typed and sized in the layout, so vkback declares one array per descriptor type (set 0, bindings 0-6), each
+  `heap_slots` long (1,245,184, the count the title passes to `CreateDescriptorHeap`), plus the raw twins on
+  bindings 4/5. Every slot is reserved once per type although it holds one view at a time: 12,910,592 descriptors per
+  stage after PR #34, 54 % over the limit (the per-stage validation errors in "Vulkan validation errors"). RADV accepts
+  it today; another driver may refuse the pipelines. The layout is made at startup, before the title creates its
+  heap, so `heap_slots` is a constant checked against the title's count.
+- **Options:** `VK_EXT_mutable_descriptor_type` (one array of mutable descriptors, as vkd3d-proton does), or
+  `VK_EXT_descriptor_heap` (D3D12-style heaps without typed arrays or a declared size, the closer match to the
+  console). RADV on the reference system offers both. Check what each needs from victory-shader's descriptor
+  addressing and the raw twins before choosing; the change touches every translated shader (TRANSLATOR_VERSION bump,
+  whole-store diff).
+- **Seen on:** a535d5c (validation run of PR #34).
+- **Start:** `greenfield/vkback/src/layout.rs`, `desc_counts` (`lib.rs`), `descjob.rs`; vkd3d-proton's
+  mutable-descriptor setup (`device.c`, `resource.c`).
+
 ### Descriptors read at record time
 - **Goal:** answer whether snapshotting descriptor words when a list is recorded differs from the console, whose
   GPU reads them from memory at execution.
@@ -327,6 +354,46 @@ to translate or compile new shaders are exempt and reported separately.
 - **Known:** 1-2 hits a run (one destroyed 38 ms earlier in the same frame). Either stale table entries the shaders
   never sample, or a destroy applied ahead of an earlier-recorded list.
 - **Start:** `greenfield/vkback/src/lib.rs` (object destruction), `crates/victory-gpu/src/maporder.rs`.
+
+### Null views read an unfilled image
+- **Goal:** a null SRV/UAV (resource 0) reads 0, through the robustness2 null descriptor like every other empty slot.
+- **Known:** `slotwrite.rs:421` calls `null_view` (`imgview.rs:42`), which makes a 1x1 image per view dimension
+  with no fill, so what it reads is not proven to be 0; the same function writes null descriptors
+  (`write_null_slot`) for every other "nothing there" case, and the device has `nullDescriptor`. Check the old
+  D3D12 path's null-view handling first (rule 8), then `resource == 0` -> `write_null_slot`; delete `null_view`
+  and its `nulls` cache.
+- **Start:** `greenfield/vkback/src/slotwrite.rs`, `greenfield/vkback/src/imgview.rs`.
+
+### Silent defaults for title values
+- **Goal:** a title value outside D3D12's set fails loudly (rule 32) instead of becoming a default.
+- **Known:** `fmt.rs:141` `blend_factor` `_ => ONE`, `fmt.rs:153` `blend_op` `_ => ADD`, `layout.rs:89` sampler
+  address mode `_ => CLAMP_TO_EDGE` (D3D12's CLAMP = 3 rides on that arm: make it explicit), `copysub.rs:95`
+  `footprint_len` assumes 4 bytes for an unmapped format, `pipestate.rs:165` clamps the render-target count to 8
+  silently (`pipejob.rs:366` indexes past it; use `beyond_d3d12` where the description is decoded). The extra
+  words of the ListResetX, CopyResourceX and CopyTextureRegionX records are ignored (`live.rs:1051`, "not decoded
+  yet"): decode them or show they carry nothing.
+- **Start:** the sites above.
+
+### CopyResource onto itself
+- **Goal:** find out why the title calls CopyResource with the same resource as source and destination
+  (D3D12 requires two different resources; vkback skips it, the console's result, and reports it loudly:
+  "CopyResource onto itself").
+- **Known:** seen in a contributor's validation run (`VUID-vkCmdCopyImage-pRegions-00124` before PR #24), not yet
+  in ours. The picture does not depend on it: the bytes stay as they were.
+- **First:** check our side before calling it a title bug: the HLE decoding of the console call's arguments (which
+  registers or stack slots hold destination and source; does the console form take extra arguments?) and that both
+  ids are the title's resource objects. Only if the decoding is right, look at the title's caller.
+- **Start:** `greenfield/vkback/src/live.rs` (`Call::CopyResource`), the HLE side that records the call,
+  `greenfield/vkback/src/lib.rs` `copy_resource`.
+
+### Newly made images show empty for a frame
+- **Goal:** an image the title creates is visible to the next draw that uses it, as on the console.
+- **Known:** the stats line counts "slot of an image made while batches sent before it ran: null until they ran
+  (victory-gpu show_new_later)": a new image's slot stays null until earlier GPU work has run, about 2,600 times
+  in 3 s while playing. In play on 2026-12-01, objects popped in or went black for what felt like one frame and
+  were fine again; this is the candidate, not proven (the F9 mark came seconds later). First: F9 or a capture at
+  the moment it happens, then match the null slots to the objects.
+- **Start:** `crates/victory-gpu` (`show_new_later`), `greenfield/vkback/src/slotwrite.rs`.
 
 ### Loud-fail counters
 - **Goal:** every clamp, default, zero or skip of title data is either quoted console behaviour or a counted error.
@@ -341,6 +408,17 @@ to translate or compile new shaders are exempt and reported separately.
   - "buffer view not on 4 bytes past its title memory (tail reads 0)": 4 logged. An unaligned view whose tail runs
     past the title memory it starts in; cause not looked at yet.
   - "buffer view of an unknown buffer": 2 logged. A view of a buffer the renderer has no record of.
+  - "title memory by address at or past the title window's end (shaders read 0, stores dropped)": in 10 runs
+    (agent runs, 11-29/11-30). A shader address past the end of the title window.
+  - "buffer view not on 4 bytes: title memory gone before its copy (stale copy read)": in 4 runs. The view's own
+    copy outlived the title memory it was made from.
+  - "mapping past the end of the address directory (shaders read 0 there)": 43,000-49,000 hits in two play sessions
+    on 2026-11-29. A page mapping beyond the directory that resolves shader addresses.
+  - "address 0 handed to the GPU: root address (maintainer word 0x104)": about 1,000 hits in the same two sessions.
+  - "view of a resource without an image": 63 logged in one prison session on 2026-12-01, 51-141 in sessions on
+    2026-11-30 (none in the house validation runs). A view names a resource destroyed tens of ms to seconds earlier
+    (the message says when). Open: the title using a view of a destroyed resource, or our destroy order (see
+    "Destroy order"); check which before handling it.
   - "memory copy over memory that is not committed": seen in the house scene. A copy whose range includes
     uncommitted title memory.
   - "pipeline with a program whose lane branches stayed per lane": owned by "Wave-wide regions with per-path
@@ -488,6 +566,11 @@ Route today: console RDNA ISA -> victory-shader -> DXIL -> dxil-spirv -> SPIR-V 
 - **Known:** `greenfield/frame/src/tiling.rs` duplicates `crates/victory-formats/src/texture.rs` and has already
   drifted (three formats exist only in victory-formats, so the HLE can describe a layout vkback cannot fill). Six
   format tables in total; one computes the wrong bytes per pixel for four formats. Low risk, ~1 day.
+  `greenfield/frame/src/vkformat.rs` is a second DXGI-to-Vulkan table that contradicts `fmt.rs` (D24S8 as real D24,
+  typeless as float where `fmt.rs` picks integer); its `typeless` and `depth` fields are never read, and vkback
+  reaches it only for six formats (67, 88, 90, 92, 93, 115) through `fmt::dxgi`'s `_` arm. First step: explicit
+  arms for those six in `fmt::dxgi`, `_` returns None, delete `vkformat.rs` and `TextureInfo.vk`
+  (`frame-textures` prints the DXGI number).
 - **Start:** the two files above, `greenfield/frame/src/vkformat.rs`, `greenfield/vkback/src/fmt.rs`.
 
 ### The renderer outside `diagnostics`
@@ -508,6 +591,26 @@ Route today: console RDNA ISA -> victory-shader -> DXIL -> dxil-spirv -> SPIR-V 
 - **Goal:** fold the older `umem-unix` / `umem-pe` pair into `vkback-unix`; one loader, one table of call codes.
 - **Start:** `greenfield/wine/`, `greenfield/wine/codes.rs`.
 
+### Code for cases nothing produces
+- **Goal:** no handling for formats, values or callers that cannot occur (AGENTS.md "Less code wins", existing
+  code too); where the case is impossible, it fails loudly instead.
+- **Known (sweep 2026-12-01):**
+  - Format arms no producer reaches (every image format comes from `fmt::dxgi`): 9 arms in `fmt.rs`
+    `is_vk_integer` (B8G8R8A8_UINT/SINT, A8B8G8R8_UINT/SINT, A2B10G10R10_SINT, A2R10G10B10_UINT/SINT, R64_UINT/SINT),
+    7 in `clear.rs` `color_value` (3-channel 8/16-bit, A2R10G10B10_UINT, B8G8R8A8_UINT), A8B8G8R8_SRGB in `fmt.rs`
+    `linear_of` (its "93 -> 88" doc is wrong) and in `present/scale.rs:81`.
+  - Items with no caller: `zero_range` (`lib.rs:1907`), trait `GpuMemory` (`frame/src/backend.rs:168`),
+    `Warm::is_known`, `vicrec` `Entry::is_draw`, `umem` `Memory::lookup_table`, the `_unused` stub (`lib.rs:4244`),
+    the unread `_sample` parameter of `view_for`.
+  - Slot-mask arms for slots >= RAW_TWIN (`descjob.rs:97,115,123`) and the clamp at `lib.rs:827`: slots are
+    refused at `heap_slots` (1,245,184 < 2^21). With `VKB_HEAP_SLOTS` a constant, one assert replaces them.
+  - Decode and replay arms for capture record kinds the recorder no longer writes (`BarrierGroups` 47,
+    `CopyPageMappings` 104 in `frame/src/decode.rs`, `frame/src/replay.rs`): delete once no kept capture predates
+    the switch.
+  - Fallbacks for a failed worker-thread start (`tape.rs:248,320,343`, `submit.rs:302`): a run that cannot start
+    its threads is broken; fail loudly at start instead.
+- **Start:** the sites above; one small change per group, a validation run at the end.
+
 ### Oversized files
 - **Goal:** every file under the 1,500-line limit, and the size check covering every crate in the game build.
 - **Known:** `greenfield/vkback/src/lib.rs` 4,385 lines (a split by responsibility is mapped out),
@@ -517,8 +620,18 @@ Route today: console RDNA ISA -> victory-shader -> DXIL -> dxil-spirv -> SPIR-V 
 
 ### Dead and answered toggles
 - **Goal:** remove switches that have only one used setting, and the byte-watch probes that overlap `VKB_WATCH`.
-- **Known:** ~23 such `VKB_*` switches are still read; ~300-400 lines. Stale switch comments in several files.
-- **Start:** `greenfield/vkback/src/switches.rs`, `docs/learnings/cleanup.md`.
+- **Known:** 22 switches with an answered question or a single used setting are still read (sweep 2026-12-01):
+  `UMEM_BIND_COALESCE` (on), `VKB_ARENA_BLOCK_MB` (256 MiB constant), `VKB_CLEAR_CONVERT` (on; the off branch clears
+  integer images with float bits, `clear.rs:122`), `VKB_FAULT_SITES` (gone), `VKB_GPUCMP` (gone), `VKB_HEAP_SLOTS`
+  (1,245,184 constant), `VKB_KEEP_DESTROYED` (off, the graveyard goes), `VKB_LINEAR_INPLACE` (on), `VKB_MARKS`
+  (marks only in a profile frame and vk-replay), `VKB_MERGE_PASS` (on), `VKB_NARROW` (on; 5 branches in `sync.rs`),
+  `VKB_PIPE_THREADS` and `VKB_TRANSLATE_THREADS` (constants), `VKB_PRESENT_CALL` (off), `VKB_ROOT_VRAM` (off),
+  `VKB_STATS` (pick always on or off), `VKB_SYNC` (precise only; global and title-all go), `VKB_TEX_LAZY` and
+  `VKB_TITLE_KIND` (vk-replay, default), `VKB_TEX_POLL` (off, the pre-texwatch poll path goes), `VKB_WINDOW`
+  (constant), `VKB_XOR_DETILE` (on). Value in brackets: what stays. Also stale switch names in docs: `lib.rs:502`
+  `batch` says VKB_BATCH (it is `!VKB_SYNC_OPS`), `watch.rs:5` VKB_WATCH_ZERO (read nowhere), `srclife.rs:43`
+  "spill off" (the switch is gone).
+- **Start:** `greenfield/vkback/src/switches.rs`, `greenfield/tools/policy/toggles.txt`, `docs/learnings/cleanup.md`.
 
 ### Event stream
 - **Goal:** one definition of the event stream (vicrec's format) shared by the recording side and vkback live;

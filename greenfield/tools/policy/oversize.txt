@@ -2,5 +2,5 @@
 # when listed: COUNT PATH. Checked by greenfield/vkback/tests/policy.rs: a listed file fails when
 # it grows past its count, any other file when it passes 1,500. Lower a count when a file
 # shrinks, drop the line when it is under the limit. Split by responsibility when touched.
- 4366 greenfield/vkback/src/lib.rs
+ 4364 greenfield/vkback/src/lib.rs
  2447 crates/victory-gpu/src/watch.rs

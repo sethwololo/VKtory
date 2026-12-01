@@ -273,7 +273,14 @@ pub(crate) struct Ctx {
 }
 
 /// `binding`: 2 UTB, 3 STB, 4/5 SSBO, 6 UBO. `addr` 0 gives the null descriptor.
+#[track_caller]
 pub(crate) fn buf_blob(dbx: &ash::ext::descriptor_buffer::Device, dsz: &[u64; 7], binding: u32, addr: u64, range: u64, format: vk::Format) -> Blob {
+    // The null descriptor takes VK_WHOLE_SIZE (VUID-VkDescriptorAddressInfoEXT-nullDescriptor-08938).
+    let range = if addr == 0 { vk::WHOLE_SIZE } else { range };
+    if range == 0 {
+        // Callers turn an empty view into the null descriptor (`view_range`, `exact_view`): deliberately unhandled here.
+        umem::loud::invariant("buffer descriptor of 0 bytes (deliberately unhandled: callers null empty views)", || format!("binding {binding} {addr:#x}"));
+    }
     let ai = vk::DescriptorAddressInfoEXT::default().address(addr).range(range).format(format);
     // Address 0 (and a view of no bytes, which D3D reads as zeros like a null view) is the null descriptor
     // (robustness2 nullDescriptor), which the spec asks for with a null info pointer (VUID-VkDescriptorAddressInfoEXT
@@ -556,6 +563,11 @@ fn start_helper() -> Option<Helper> {
 }
 
 impl VulkanBackend {
+    #[track_caller]
+    pub(crate) fn buf_blob(&self, binding: u32, addr: u64, range: u64, format: vk::Format) -> Blob {
+        buf_blob(&self.dbx, &self.dsz, binding, addr, range, format)
+    }
+
     fn desc_ctx(&mut self) -> Arc<Ctx> {
         if let Some(c) = &self.aside.borrow().ctx {
             return c.clone();
@@ -565,7 +577,7 @@ impl VulkanBackend {
             ptr: [self.dbuf0.ptr as usize, self.dbuf1.ptr as usize, self.strides.as_ref().map_or(0, |b| b.ptr as usize)],
             boff: std::array::from_fn(|i| self.boff.get(i).copied().unwrap_or(0)),
             dsz: self.dsz,
-            cnt: crate::desc_counts(self.cfg.heap_slots),
+            cnt: crate::layout::desc_counts(self.cfg.heap_slots),
             null: self.null_blobs,
             dbx: self.dbx.clone(),
             lim: [u64::from(l.max_storage_buffer_range), u64::from(l.max_uniform_buffer_range), u64::from(l.max_texel_buffer_elements)],

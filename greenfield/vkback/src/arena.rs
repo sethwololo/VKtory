@@ -143,6 +143,14 @@ impl Arena {
 /// Where an image's memory came from: (block, offset, length).
 pub type Piece = (usize, u64, u64);
 
+/// With the bind log on: the image's piece goes back (`arena free`; its `arena place` line is imgmake.rs).
+pub(crate) fn log_free(image: vk::Image, p: &Piece, done: u64) {
+    if umem::bindlog_on() {
+        use ash::vk::Handle;
+        umem::bindlog_line(format_args!("arena free img={:#x} off={:#x} size={:#x} done={done}", image.as_raw(), p.1, p.2));
+    }
+}
+
 /// What `Arena::alloc` found.
 pub enum Got {
     /// (memory, offset, piece).

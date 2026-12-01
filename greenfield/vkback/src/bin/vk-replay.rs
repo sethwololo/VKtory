@@ -94,7 +94,7 @@ fn main() {
         concat!(env!("CARGO_MANIFEST_DIR"), "/translate/target/release/translate-dir").into(),
         concat!(env!("CARGO_MANIFEST_DIR"), "/tools/dxil-probe").into(),
     );
-    let heap_slots = std::env::var("VKB_HEAP_SLOTS").ok().and_then(|v| v.parse().ok()).unwrap_or(1_245_184);
+    let heap_slots = vkback::layout::heap_slots().unwrap_or_else(|e| usage_error(&e));
     let cfg = Config { tools, capture: folder.clone(), shaders, skip_upload: refs.iter().copied().collect(), heap_slots, heap_addrs: scan.objects.iter().filter(|o| matches!(o.kind, frame::objects::Kind::Heap { .. })).filter_map(|o| o.addresses.first().map(|a| (o.id, *a))).collect() };
     if let Ok(h) = std::env::var("VKB_TEST_SHADER") {
         let idx = scan.objects.shaders.iter().position(|s| s.hash.iter().map(|b| format!("{b:02x}")).collect::<String>() == h).expect("shader hash") as u32;

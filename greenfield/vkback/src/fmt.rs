@@ -112,11 +112,12 @@ pub fn linear_of(f: F) -> Option<F> {
     }
 }
 
+/// The depth formats vkback makes (no D24: `dxgi` maps D24S8 to D32_SFLOAT_S8_UINT).
 pub fn is_depth(f: F) -> bool {
-    matches!(f, F::D32_SFLOAT | F::D16_UNORM | F::D24_UNORM_S8_UINT | F::D32_SFLOAT_S8_UINT | F::D16_UNORM_S8_UINT)
+    matches!(f, F::D32_SFLOAT | F::D16_UNORM | F::D32_SFLOAT_S8_UINT | F::D16_UNORM_S8_UINT)
 }
 pub fn has_stencil(f: F) -> bool {
-    matches!(f, F::D24_UNORM_S8_UINT | F::D32_SFLOAT_S8_UINT | F::D16_UNORM_S8_UINT)
+    matches!(f, F::D32_SFLOAT_S8_UINT | F::D16_UNORM_S8_UINT)
 }
 
 /// D3D12_BLEND to a Vulkan blend factor.

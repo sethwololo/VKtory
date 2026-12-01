@@ -61,6 +61,12 @@ the platform layer, not emulation.
    loud error stays. The workaround names the game bug and its proof at the site and stays counted.
    *Why:* a helper shader clamped indirect mesh records "to be safe"; 136 records a frame ran zero
    groups without a log, which was the black shore and the missing shadow casters.
+   (f) **Read the loud errors after every game run.** Every run that played the title ends with a look at
+   its loud errors (`loud.txt` in the run dir when the run-end summary writes one; otherwise search
+   `ERROR rule32` in `log.txt` and `vk.log`). Search each kind's text in docs/TASKS.md and the open issues.
+   Not found: open an issue with the kind's text, its count, the scene and the commit (rule 29). Found, but
+   firing in a new place or far more often: comment on that issue. *Why:* loud errors are only useful when
+   someone reads them; they used to sit unread in run logs.
 10. **Command recording goes through the tape.** New `vkCmd*` calls in vkback use `self.vk.cmd_*`
     (`tape.rs`), never the device directly, so parallel recording sees every command. *Check:* policy
     test `list_commands_go_through_the_tape`.
@@ -175,7 +181,7 @@ the platform layer, not emulation.
     When something went wrong although a rule or learning already covered it, say in the pull request
     why it was missed (not found, too vague, in the wrong place, a check that passed anyway) and propose
     the fix for that too.
-29. **Report what you find outside your change** in the pull request or an issue: anything that causes
+29. **Report what you find outside your change in an issue**, one issue per finding: anything that causes
     problems now or later, rule violations, unproven assumptions, leftovers of an older design, and
     performance below what it should be, with file:line and a one-line reason. When something
     suspicious turns out to be correct, leave a short comment at that spot saying why.
@@ -183,8 +189,10 @@ the platform layer, not emulation.
     same way; a hand-made table derived from the game; a patch of game code; two versions of the same
     code; a check that passes while the rule it guards is broken. Look at such a thing right away, and
     ask first whether it should exist at all, before how to make it work.
-    A finding counts as reported only in an issue or a pull request description: a code comment or a
-    learning alone gets lost. Maintainers turn each one into a docs/TASKS.md item, an issue or an answer.
+    A finding counts as reported only in an issue: a pull request description is buried once the pull
+    request is merged, and a code comment or a learning alone gets lost. Link the issue from your pull
+    request when you found it there. Maintainers answer each issue and, when it needs work, turn it into a
+    docs/TASKS.md item (the reply links the commit).
     Anything known to be incorrect (a loud error that fires, a wrong value, a gap) has a docs/TASKS.md item
     or an open issue that names it by its searchable text; a learning explains it but does not own it.
     Before you design around a limit, check that the limit is real in today's code.
@@ -197,8 +205,8 @@ the platform layer, not emulation.
     `VK_LAYER_KHRONOS_validation` with core checks, thread safety and shader checks, errors only (`docs/tools.md`,
     "Vulkan validation run"). Every distinct error (VUID) it reports must be on the list in the docs/TASKS.md item
     "Vulkan validation errors"; a new one blocks the merge until it is fixed. If an unlisted error also shows on the
-    base commit on your machine (another GPU or driver may report more), it goes on the list instead and is not
-    your change's fault. The pull request names the distinct errors found. A fix of a listed error removes its
+    base commit on your machine (another GPU or driver may report more), open an issue with the error and your
+    GPU and driver; maintainers add it to the list, and it is not your change's fault. The pull request names the distinct errors found. A fix of a listed error removes its
     line from docs/TASKS.md in the same pull request. *Why:* RADV accepts much invalid usage, so a run that looks
     right proves nothing.
 
@@ -214,12 +222,22 @@ the platform layer, not emulation.
     parameters or root constant words, more than 8 render targets, ...): such input is broken and fails
     loudly (rule 9), with a message that says the path is missing on purpose and names the limit
     (vkback `listrec::beyond_d3d12`). Between two correct versions, prefer the one with fewer code paths.
+    This holds for existing code too: when you touch code that handles a case we never produce (a format,
+    flag or branch no caller can reach), remove that handling in the same change, so the impossible case
+    fails loudly where it would first appear.
+34. **A bug report names the commit it was seen on.** An issue or task that reports wrong behaviour says
+    which commit showed it (`Seen on: <commit>`); a later recheck adds `Rechecked on: <commit>`. A fix often
+    removes more than the bug it was made for (PR #19 fixed issue #32's black character tab), so a report
+    without its commit can't tell whether it predates such a fix.
 
 ## Performance measurements
 
 - **The standard scene** is the boat scene's start *with* its cutscenes (no skipping, ~140 world
   seconds): the cutscenes bring many characters, streaming and scene changes. The prison cell is
   added for changes specific to it.
+- **The house scene is no performance scene:** after a while its view switches on its own and the views
+  cost differently, so two house runs do not compare 1:1. It is the validation-run scene; its fps is a
+  smoke check only.
 - **Warm caches** (shader store and translation cache). A run that translates shaders during play
   is not rated.
 - **No other load:** no builds or translations during a measurement run, and no screenshots (with

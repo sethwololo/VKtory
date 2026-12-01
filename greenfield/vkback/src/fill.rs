@@ -107,52 +107,51 @@ pub(crate) struct RunCaches {
 const TABLE_BLOCK: u64 = 4 << 20;
 
 impl VulkanBackend {
-    /// Zeroes a compressed image by copying from the zero buffer: `vkCmdClearColorImage` rejects
-    /// compressed formats (VUID-vkCmdClearColorImage-image-00007). A mip whose bytes exceed the
-    /// zero buffer is left uncleared and counted (it had no valid clear before either).
-    pub(crate) fn clear_compressed(&mut self, image: vk::Image, desc: &frame::d3d::ResourceDesc, mips: u32, layers: u32) -> Result<(), String> {
-        if self.fill_zeros.is_none() {
-            let b = self.d.buffer_bar(ZERO_BYTES, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC)?;
-            // SAFETY: the buffer's own mapping; no GPU work reads it yet.
-            unsafe { std::ptr::write_bytes(b.ptr, 0, ZERO_BYTES as usize) };
-            self.fill_zeros = Some(b);
-        }
-        let z = self.fill_zeros.as_ref().map(|b| (b.buf, b.size)).unwrap();
-        let (w, h) = (desc.width as u32, desc.height.max(1));
-        let deep = desc.dimension == 4;
-        let depth = if deep { u32::from(desc.depth_or_array.max(1)) } else { 1 };
-        let block_bytes = frame::tiling::format(desc.format).map_or(16, |f| f.bytes);
-        let mut regions = Vec::new();
-        let mut skipped = 0u32;
-        for m in 0..mips {
-            let (mw, mh, md) = ((w >> m).max(1), (h >> m).max(1), (depth >> m).max(1));
-            let rows = mh.div_ceil(4);
-            let row_bytes = u64::from(mw.div_ceil(4)) * u64::from(block_bytes);
-            if row_bytes * u64::from(rows) * u64::from(md) > z.1 { skipped += 1; continue; }
-            let sub = |layer: u32| vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(m).base_array_layer(layer).layer_count(1);
-            if deep {
-                regions.push(vk::BufferImageCopy::default().image_subresource(sub(0)).image_extent(vk::Extent3D { width: mw, height: mh, depth: md }));
-            } else {
-                for l in 0..layers {
-                    regions.push(vk::BufferImageCopy::default().image_subresource(sub(l)).image_extent(vk::Extent3D { width: mw, height: mh, depth: 1 }));
-                }
-            }
-        }
-        if skipped > 0 { self.note("compressed image clear: mip larger than the zero buffer (not cleared)", || format!("{skipped} of {mips} mips, format {}", desc.format)); }
-        if regions.is_empty() { return Ok(()); }
-        self.record_setup(|d, cb| unsafe { d.dev.cmd_copy_buffer_to_image(cb, z.0, image, vk::ImageLayout::GENERAL, &regions) })
-    }
-
-    /// `pieces` with the parts not mapped (`ZERO_PIECE`) as pieces of the zero buffer, at most `ZERO_BYTES` each
-    /// (every one reads the buffer from its start), made at the first partial fill.
-    fn zero_pieces(&mut self, pieces: Vec<(u64, u64, u64)>) -> Result<Vec<(u64, u64, u64)>, String> {
+    /// The fill zero buffer (`ZERO_BYTES` of zeros, host-visible), made at its first use: its buffer and address.
+    fn zeros(&mut self) -> Result<(vk::Buffer, u64), String> {
         if self.fill_zeros.is_none() {
             let b = self.d.buffer_bar(ZERO_BYTES, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC)?;
             // SAFETY: the buffer's own mapping, ZERO_BYTES long; no GPU work reads it yet.
             unsafe { std::ptr::write_bytes(b.ptr, 0, ZERO_BYTES as usize) };
             self.fill_zeros = Some(b);
         }
-        let z = self.fill_zeros.as_ref().map_or(0, |b| b.addr);
+        Ok(self.fill_zeros.as_ref().map(|b| (b.buf, b.addr)).unwrap())
+    }
+
+    /// Zeroes a compressed image by copying from the zero buffer: `vkCmdClearColorImage` rejects
+    /// compressed formats (VUID-vkCmdClearColorImage-image-00007). Each mip goes in bands of whole
+    /// block rows that fit the zero buffer, every band reading it from its start.
+    pub(crate) fn clear_compressed(&mut self, image: vk::Image, desc: &frame::d3d::ResourceDesc, mips: u32, layers: u32) -> Result<(), String> {
+        let (zero, _) = self.zeros()?;
+        let (w, h) = (desc.width as u32, desc.height.max(1));
+        let deep = desc.dimension == 4;
+        let depth = if deep { u32::from(desc.depth_or_array.max(1)) } else { 1 };
+        let block_bytes = u64::from(frame::tiling::format(desc.format).map_or(16, |f| f.bytes));
+        let mut regions = Vec::new();
+        for m in 0..mips {
+            let (mw, mh, md) = ((w >> m).max(1), (h >> m).max(1), (depth >> m).max(1));
+            // Texel rows per band: whole 4-row blocks whose bytes fit the zero buffer.
+            let band = (ZERO_BYTES / (u64::from(mw.div_ceil(4)) * block_bytes)).max(1) as u32 * 4;
+            let (layer_n, slices) = if deep { (1, md) } else { (layers, 1) };
+            for l in 0..layer_n {
+                let sub = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(m).base_array_layer(l).layer_count(1);
+                for z in 0..slices {
+                    let mut y = 0;
+                    while y < mh {
+                        let bh = band.min(mh - y);
+                        regions.push(vk::BufferImageCopy::default().image_subresource(sub).image_offset(vk::Offset3D { x: 0, y: y as i32, z: z as i32 }).image_extent(vk::Extent3D { width: mw, height: bh, depth: 1 }));
+                        y += bh;
+                    }
+                }
+            }
+        }
+        self.record_setup(|d, cb| unsafe { d.dev.cmd_copy_buffer_to_image(cb, zero, image, vk::ImageLayout::GENERAL, &regions) })
+    }
+
+    /// `pieces` with the parts not mapped (`ZERO_PIECE`) as pieces of the zero buffer, at most `ZERO_BYTES` each
+    /// (every one reads the buffer from its start), made at the first partial fill.
+    fn zero_pieces(&mut self, pieces: Vec<(u64, u64, u64)>) -> Result<Vec<(u64, u64, u64)>, String> {
+        let (_, z) = self.zeros()?;
         let mut out = Vec::with_capacity(pieces.len());
         for (s, n, d) in pieces {
             if d != ZERO_PIECE {

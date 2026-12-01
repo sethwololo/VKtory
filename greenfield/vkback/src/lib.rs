@@ -150,12 +150,6 @@ const GPU_UNFILLED: u64 = u64::MAX - 1;
 /// against `emit::VKBACK_RAW_VIEWS` by `t255_tests`).
 pub const RAW_TWIN: u32 = 1 << 21;
 
-/// Slots per resource-descriptor binding (set 0, bindings 0-6) for `heap_slots`: the layout, the null
-/// fill and the slot-range check (desccheck.rs) all read it.
-pub(crate) fn desc_counts(heap_slots: u32) -> [u32; 7] {
-    let m = heap_slots.max(RAW_TWIN);
-    [m, m, m, m, 1 << 22, 1 << 22, 1 << 22]
-}
 const SCRATCH_SLOTS: u64 = 1 << 16;
 /// Rect-list scratch: slots of four vertices of up to 64 words each.
 const RECT_SLOTS: u64 = 4096;
@@ -1065,9 +1059,6 @@ impl VulkanBackend {
     }
 
     /// `binding`: 2 UTB, 3 STB, 4/5 SSBO, 6 UBO. `addr` 0 gives the null descriptor.
-    fn buf_blob(&self, binding: u32, addr: u64, range: u64, format: vk::Format) -> Blob {
-        descjob::buf_blob(&self.dbx, &self.dsz, binding, addr, range, format)
-    }
 
     fn sampler_blob(&self, s: vk::Sampler) -> Blob {
         let mut out = Blob::new(self.sampler_size);
@@ -1118,7 +1109,7 @@ impl VulkanBackend {
     fn queue_desc(&mut self, binding: u32, index: u32, blob: &[u8]) {
         // Past the binding's slots the bytes would land in the next binding or past the buffer:
         // not written, counted (desccheck.rs).
-        if !desccheck::check_slot(binding, index, desc_counts(self.cfg.heap_slots)[binding as usize]) {
+        if !desccheck::check_slot(binding, index, layout::desc_counts(self.cfg.heap_slots)[binding as usize]) {
             return;
         }
         self.aside_mark_desc(binding, index);
@@ -1152,7 +1143,7 @@ impl VulkanBackend {
     /// Every descriptor starts as a null descriptor (robustness2) so a read of a slot the replay never wrote returns 0
     /// instead of faulting the GPU; samplers start as a default sampler.
     fn null_fill(&mut self) -> Result<(), String> {
-        let counts = desc_counts(self.cfg.heap_slots);
+        let counts = layout::desc_counts(self.cfg.heap_slots);
         for (b, &cnt) in counts.iter().enumerate() {
             let blob = if b < 2 { self.img_blob(b as u32, vk::ImageView::null()) } else { self.buf_blob(b as u32, 0, 0, vk::Format::UNDEFINED) };
             self.null_blobs[b] = blob;
@@ -1365,10 +1356,7 @@ impl VulkanBackend {
                         self.d.dev.destroy_image(i.image, None);
                         self.d.dev.free_memory(i.mem, None);
                         if let Some(p) = self.arena_of.remove(&i.image) {
-                            if umem::bindlog_on() {
-                                use ash::vk::Handle;
-                                umem::bindlog_line(format_args!("arena free img={:#x} off={:#x} size={:#x} done={done}", i.image.as_raw(), p.1, p.2));
-                            }
+                            arena::log_free(i.image, &p, done);
                             self.arena.free(p);
                         }
                         self.life.image_freed(i.image);
@@ -2744,7 +2732,10 @@ impl VulkanBackend {
         let merged = keep && self.same_pass() && !(self.rec.topology == 17 && !rect_gs);
         let mut colors = [vk::RenderingAttachmentInfo::default(); 8];
         let (mut ncolors, mut depth_att, mut has_stencil, mut att_layers) = (0usize, None, false, u32::MAX);
-        let mut ext = if merged { self.pass_open.as_ref().unwrap().2 } else { self.rec.viewports.first().map_or(vk::Extent2D { width: 0, height: 0 }, |v| vk::Extent2D { width: v.w.max(0.0) as u32, height: v.h.max(0.0) as u32 }) };
+        // With no target the render area must not clip: D3D11.3 spec 3.5.6.4, "the viewport/scissor identify the
+        // pixel dimensions"; the device's largest framebuffer, as vkd3d-proton (command.c:15282). A target sets it below.
+        let lim = &self.d.limits;
+        let mut ext = if merged { self.pass_open.as_ref().unwrap().2 } else { vk::Extent2D { width: lim.max_framebuffer_width, height: lim.max_framebuffer_height } };
         if !merged {
             for t in &self.rec.targets { if !self.touched.contains(&t.resource) { self.touched.push(t.resource); } }
             if let Some(d) = self.rec.depth_target && !self.touched.contains(&d.resource) { self.touched.push(d.resource); }
@@ -3797,7 +3788,12 @@ impl Backend for VulkanBackend {
         self.census_copy_dst(dst);
         self.gpu_wrote(dst);
         self.twin_copy_use(dst, src);
-        if dst == src { /* CopyResource to itself writes nothing; Vulkan rejects the overlap (VUID-vkCmdCopyImage-pRegions-00124). */ self.note("CopyResource onto itself (skipped)", || format!("{dst:#x}")); return; }
+        if dst == src {
+            // D3D12 requires two different resources; a copy onto itself leaves the bytes as they were, so skipping it is the
+            // console's result (Vulkan rejects the overlap, VUID-vkCmdCopyImage-pRegions-00124). Loud: the title broke the rule.
+            self.fail("CopyResource onto itself (skipped: the result is unchanged bytes)", || format!("{dst:#x}"));
+            return;
+        }
         let Some(cb) = self.cb else { return };
         let cb = self.pre_op(cb, "op: copy");
         if let (Some(&(db, dsz)), Some(&(sb, ssz))) = (self.buffers.get(&dst), self.buffers.get(&src)) {
@@ -3809,21 +3805,26 @@ impl Backend for VulkanBackend {
             _ => vk::Extent3D { width: i.desc.width as u32, height: i.desc.height.max(1), depth: 1 },
         };
         let (Some(&d), Some(&s)) = (self.images.get(&dst), self.images.get(&src)) else { self.fail("CopyResource of unknown resources", || format!("{dst:#x} <- {src:#x}")); return; };
-        if d.depth != s.depth || (d.depth && d.fmt != s.fmt) {
-            // Depth with colour, or two depth formats: plane by plane through a buffer (copysub.rs).
-            self.copy_planes(cb, &s, &d, ext(&s));
+        if d.depth != s.depth {
+            // Depth with colour: each mip and layer of the depth plane through a buffer (copysub.rs).
+            for n in 0..d.mips.min(s.mips) * d.layers.min(s.layers) {
+                let (m, l) = (n % d.mips.min(s.mips), n / d.mips.min(s.mips));
+                let e = ext(&s);
+                let r = vk::ImageCopy::default().src_subresource(copysub::sub_layers(s.fmt, s.mips, s.layers, l * s.mips + m)).dst_subresource(copysub::sub_layers(d.fmt, d.mips, d.layers, l * d.mips + m)).extent(vk::Extent3D { width: (e.width >> m).max(1), height: (e.height >> m).max(1), depth: (e.depth >> m).max(1) });
+                self.copy_image_region(cb, &s, &d, r);
+            }
             self.dirty = true;
             self.sync_op(|| format!("copy resource {dst:#x} <- {src:#x}"));
             return;
         }
         let regions: Vec<_> = (0..d.mips.min(s.mips))
             .map(|m| {
-                let sub = |i: &Img| vk::ImageSubresourceLayers::default().aspect_mask(aspect_of(i.fmt, true)).mip_level(m).layer_count(i.layers.min(d.layers));
+                let sub = |i: &Img| vk::ImageSubresourceLayers::default().aspect_mask(if s.fmt != d.fmt && i.depth { vk::ImageAspectFlags::DEPTH } else { aspect_of(i.fmt, true) }).mip_level(m).layer_count(i.layers.min(d.layers));
                 let e = ext(&s);
                 vk::ImageCopy::default().src_subresource(sub(&s)).dst_subresource(sub(&d)).extent(vk::Extent3D { width: (e.width >> m).max(1), height: (e.height >> m).max(1), depth: (e.depth >> m).max(1) })
             })
             .collect();
-        unsafe { self.vk.cmd_copy_image(cb, s.image, vk::ImageLayout::GENERAL, d.image, vk::ImageLayout::GENERAL, &regions) };
+        self.copy_image_regions(cb, &s, &d, &regions);
         self.dirty = true;
         self.sync_op(|| format!("copy resource {dst:#x} <- {src:#x}"));
     }
@@ -4240,8 +4241,6 @@ impl Drop for VulkanBackend {
     }
 }
 
-#[allow(dead_code)]
-fn _unused(_: Buf) {}
 
 /// victory-gpu `sampler::console`: the console's 27-word sampler description as the D3D12 13-word one.
 fn console_sampler(words: &[u32; 27]) -> [u32; 13] {
