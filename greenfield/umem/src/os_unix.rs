@@ -107,6 +107,11 @@ pub(crate) fn monotonic_ns() -> u64 {
 
 /// SIGKILL, not abort(): under Wine a SIGABRT on a thread of the unix library goes into Wine's own signal
 /// handler, which may turn it into an exception the title catches and runs on.
+/// Ends the process now with exit code 1, without atexit or unwinding (a rejected sparse bind, binds.rs).
+pub(crate) fn exit_failure() -> ! {
+    unsafe { libc::_exit(libc::EXIT_FAILURE) }
+}
+
 pub(crate) fn kill_now() -> ! {
     unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
     unreachable!("SIGKILL returned")

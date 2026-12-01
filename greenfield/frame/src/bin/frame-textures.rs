@@ -35,7 +35,7 @@ fn main() {
     let objects = t.keys().filter(|k| matches!(k, TexKey::Object(_))).count();
     println!("{} textures referenced by present {present}: {objects} resource objects, {} placed in title memory", t.len(), t.len() - objects);
     let mut by_src: BTreeMap<String, usize> = BTreeMap::new();
-    let mut by_fmt: BTreeMap<(u32, String), usize> = BTreeMap::new();
+    let mut by_fmt: BTreeMap<u32, usize> = BTreeMap::new();
     let mut by_tile: BTreeMap<String, usize> = BTreeMap::new();
     let mut by_use: BTreeMap<u32, usize> = BTreeMap::new();
     let mut undec: BTreeMap<String, usize> = BTreeMap::new();
@@ -47,10 +47,9 @@ fn main() {
             Source::None(why) => format!("none: {why}"),
         };
         *by_src.entry(src).or_default() += 1;
-        *by_fmt.entry((i.format, i.vk.map_or("NO VK FORMAT".into(), |v| v.name.to_string()))).or_default() += 1;
+        *by_fmt.entry(i.format).or_default() += 1;
         *by_tile.entry(match i.tiling { Tiling::Linear => "linear".into(), Tiling::Swizzled(s) => format!("swizzle {s}"), Tiling::Xor(s) => format!("xor swizzle {s}"), Tiling::Unknown(l) => format!("unknown layout {l:#x}") }).or_default() += 1;
         *by_use.entry(i.usage).or_default() += 1;
-        if i.vk.is_none() || i.vk.is_some_and(|v| v.vk == 0) { *undec.entry(format!("format {} has no Vulkan format", i.format)).or_default() += 1; }
         if i.element_bytes == 0 { *undec.entry(format!("format {} unknown to the layout library", i.format)).or_default() += 1; }
         if i.tiled_bytes.is_none() { *undec.entry("console layout not computable".into()).or_default() += 1; }
         if i.samples > 1 { *undec.entry("multisampled".into()).or_default() += 1; }
@@ -58,7 +57,7 @@ fn main() {
         bytes.1 += i.contents_bytes;
     }
     println!("by source:"); for (k, v) in &by_src { println!("  {v:6}  {k}"); }
-    println!("by format (DXGI, Vulkan):"); for ((f, n), v) in &by_fmt { println!("  {v:6}  {f:3} {n}"); }
+    println!("by format (DXGI):"); for (f, v) in &by_fmt { println!("  {v:6}  {f:3}"); }
     println!("by tiling:"); for (k, v) in &by_tile { println!("  {v:6}  {k}"); }
     println!("by usage mask (srv1 uav2 rtv4 dsv8 csrc16 cdst32 resolve64 barrier128 present256):"); for (k, v) in &by_use { println!("  {v:6}  {k}"); }
     println!("undecodable / unmapped: {undec:?}");

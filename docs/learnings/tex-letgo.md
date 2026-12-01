@@ -103,3 +103,23 @@ An image is let go only when `naming` (slot_set's per-index count) is 0 and the 
   descriptor shows would be kept, not freed. Never hit in l1 ("image let go idle while descriptors show it" 0).
 - Root descriptors: D3D12 root descriptors are buffers only, never textures. n/a.
 - texback jobs: they look the image up by id at record time and skip a missing one. Covered.
+
+## Each line its own memory: VRAM textures no longer wait for GTT (2026-12-01)
+
+- **Cause (code read).** `room_for_textures` (the VRAM decision of `texture_place`, as its doc says) asked
+  `v < 0 && g < 0`: a full GTT refused VRAM textures with the card under its line. GTT is mostly title memory
+  (a player's session: GTT 13.3 of 15.4 GB with 0.5 GB of it textures), so the refusals came while the image
+  arena held 4.8 GB free in its blocks. `let_go_idle` took `ov.max(og)` and let go VRAM textures for GTT's line,
+  which gives no GTT back; the session let go 381,786 and refused 1,175,026 refills. Now the VRAM decision reads
+  the card's line only, and the sweep runs per line over the textures in that line's memory (`let_go_from`,
+  `Life::gtt` tells them apart).
+- **Measured (solid for the refusals, one pair; RX 9070 XT 16 GB, Ryzen 5 9600X, 30 GB, Mesa 26.3.1, the player's
+  own save loaded and left standing, 180 s after a 120 s load, `VKB_GTT_BUDGET_GB=10` to put GTT over its line):
+  refused (VRAM budget) 22,000,460 -> 289,311; VRAM in use 9.7 -> 11.9 GB; fps 28.8 -> 28.6 (noise).
+- **Without GTT pressure (two pairs, same scene):** fps 27.1/28.2 -> 27.2/29.1 (noise). Textures spilled to GTT
+  stayed there (spilled 45k/39k -> 148k/139k, GTT 9.5 -> 11 GB): before, letting go a GTT texture for the
+  card's line made it again in VRAM at its next use, by accident. So `back_to_vram` does it on purpose: with the
+  card more than 7 % of its budget under its line, idle GTT textures are let go (64 MB every 30th present) and
+  made again in VRAM at their next use.
+- **With both (two interleaved pairs, another standing spot of the same save, no GTT pressure):** fps
+  24.6/24.5 -> 25.0/24.9, VRAM 12.0/11.7 -> 11.7/11.8 GB, no refusals and no spills on either side.

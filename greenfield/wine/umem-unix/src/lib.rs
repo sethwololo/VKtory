@@ -36,7 +36,7 @@ fn fail(e: Error) -> i64 {
         Error::UnknownBlock => -2,
         Error::NoMemoryType(_) => -19,
         Error::OutOfMemory(_) => -12,
-        Error::Vulkan(r) => -1000 - r.as_raw() as i64 * -1,
+        Error::Vulkan(r) => -1000 - -(r.as_raw() as i64),
         Error::Os(e) => -(e.raw_os_error().unwrap_or(5) as i64),
         Error::Setup(_) => -5,
     }

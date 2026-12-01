@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Source trees the checks cover, relative to the repository root.
-const ROOTS: &[&str] = &["greenfield", "crates/victory-gpu"];
+const ROOTS: &[&str] = &["greenfield", "crates/victory-gpu", "crates/victory-hle"];
 const WARN_LINES: usize = 800;
 const FAIL_LINES: usize = 1500;
 const PREFIXES: &[&str] = &["VICTORY_", "VKB_", "UMEM_"];
@@ -255,16 +255,15 @@ fn list_commands_go_through_the_tape() {
             // An alias of the device (`let dev = &self.d.dev;`) followed by `dev.cmd_*` records past the tape
             // too (texback.rs did, found 2026-11-28).
             let t = l.trim_start();
-            if let Some(rest) = t.strip_prefix("let ") {
-                if let Some((name, rhs)) = rest.split_once(" = ") {
-                    if rhs.trim_end().trim_end_matches(';') == "&self.d.dev" {
-                        let call = format!("{}.cmd_", name.trim());
-                        let lines = non_test(&rel, &text);
-                        for (j, m) in lines.iter().enumerate().skip(i + 1).take(80) {
-                            if m.contains(&call) {
-                                failures.push(format!("{rel}:{}: {call}... via an alias of self.d.dev records past the tape (use self.vk)", j + 1));
-                            }
-                        }
+            if let Some(rest) = t.strip_prefix("let ")
+                && let Some((name, rhs)) = rest.split_once(" = ")
+                && rhs.trim_end().trim_end_matches(';') == "&self.d.dev"
+            {
+                let call = format!("{}.cmd_", name.trim());
+                let lines = non_test(&rel, &text);
+                for (j, m) in lines.iter().enumerate().skip(i + 1).take(80) {
+                    if m.contains(&call) {
+                        failures.push(format!("{rel}:{}: {call}... via an alias of self.d.dev records past the tape (use self.vk)", j + 1));
                     }
                 }
             }

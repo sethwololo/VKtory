@@ -82,6 +82,9 @@ Agent distshadow, branch greenfield/distshadow (worktree <checkout>). Data:
   that holds EXEC-guarded vector code and leaves to unguarded vector code; `emit` and `widen` take them wave-wide
   (`waveAnyTrue`/`waveAllTrue`; lanes outside EXEC leave with the rest; the read keeps its EXEC guard). Where that
   form is refused the one without them is taken and `kept_per_lane` says so. a1b20bc4: 29 -> 37 wave-wide branches.
+  *Fork (Windows + NVIDIA), 2026-12-01:* upstream dd70858 dropped that fallback (no store program needs it on a
+  64-lane host); the fork keeps it, because on a 32-lane host the wider form is refused where it needs 64-lane
+  waves, and the alternative there is the fully per-lane form, which loses lane writes.
   TRANSLATOR_VERSION 11. Test: `emit::lane_loop_tests`.
 - **Whole-store diff (rule 15, compute programs of the shader store, translate-dir old vs new):** 12 of 2,734 change
   (a1b20bc4, e8c96235, the CS_TraceShadowRays_* family, CS_ResolveVBuffer, CS_DefragHeap_ComputeRelocations,

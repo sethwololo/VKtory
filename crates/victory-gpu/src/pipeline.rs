@@ -109,13 +109,19 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
 pub(crate) struct Translated {
     pub(crate) host: victory_shader::emit::HostShader,
     /// A compute program's threads in a group.
+    // D3D12-path state the vkback route does not read; goes with TASKS.md "Slim victory-gpu".
+    #[allow(dead_code)]
     pub(crate) threads: Option<[u32; 3]>,
     pub(crate) used: Vec<victory_shader::UsedResource>,
     /// Whether the shader's code can store to buffer memory ([`stores`]);
     /// true when its code is not known.
+    // D3D12-path state the vkback route does not read; goes with TASKS.md "Slim victory-gpu".
+    #[allow(dead_code)]
     pub(crate) stores: bool,
     /// Whether it stores through a view it picks from the heap by an index,
     /// once asked (`crate::picked`).
+    // D3D12-path state the vkback route does not read; goes with TASKS.md "Slim victory-gpu".
+    #[allow(dead_code)]
     pub(crate) picks: std::sync::atomic::AtomicU8,
 }
 

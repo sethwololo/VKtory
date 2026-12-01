@@ -140,7 +140,7 @@ pub(crate) fn created(shaders: &[Arc<Shader>]) {
     for k in keys {
         c.pipelines.entry(k).or_default().push(index);
     }
-    if !c.descs.is_empty() && c.created % 1024 == 0 {
+    if !c.descs.is_empty() && c.created.is_multiple_of(1024) {
         let missing = report(c);
         if !c.dumped {
             c.dumped = true;

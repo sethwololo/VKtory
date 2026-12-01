@@ -198,11 +198,11 @@ fn run(jobs: &Jobs, key: &str, work: impl FnOnce() -> Result<(), String>) {
 pub(crate) fn promote(key: &str) {
     let p = pool();
     let mut q = umem::lockwait::lock(&p.q).unwrap_or_else(|e| e.into_inner());
-    if let Some(i) = q.iter().position(|(k, _)| k == key) {
-        if i > 0 {
-            let j = q.remove(i).unwrap();
-            q.push_front(j);
-        }
+    if let Some(i) = q.iter().position(|(k, _)| k == key)
+        && i > 0
+    {
+        let j = q.remove(i).unwrap();
+        q.push_front(j);
     }
 }
 
@@ -375,12 +375,6 @@ impl VulkanBackend {
                 return Err(NotMade::Being(Being::RectStage));
             }
         }
-    }
-
-    /// Runs `job` on the translation pool (`queue`, VKB_TRANSLATE_THREADS): the structure-builder
-    /// checks are process spawns too.
-    pub(crate) fn background(&mut self, job: impl FnOnce() + Send + 'static) {
-        queue(String::new(), false, Box::new(job));
     }
 }
 

@@ -104,7 +104,10 @@ impl VulkanBackend {
         if self.room_at.0.elapsed().as_millis() < 100 {
             return self.room_at.1;
         }
-        let room = self.over_line().is_none_or(|(v, g, _)| v < 0 && g < 0);
+        // The card's line alone: a texture made now goes into VRAM (`texture_place`), which takes no GTT. Asking for
+        // GTT's line too refused VRAM textures whenever GTT was full, and GTT holds mostly title memory (13.3 of
+        // 15.4 GB in GTT with 0.5 GB of it textures), so a full GTT refused textures with the card under its line.
+        let room = self.over_line().is_none_or(|(v, _, _)| v < 0);
         // Room again: the refused slots are forgotten in Live's slot cache and written again from
         // title memory at the next Execute (`retry_slots`; not before: each refusal is a write,
         // tex-r25 refused 3 million). victory-gpu sends a slot only when the title writes it
@@ -118,11 +121,13 @@ impl VulkanBackend {
         room
     }
 
-    /// The D3D12 path's `let_go_idle` with its keep rule (`vram_keep`), at each present. Only
-    /// images of textures filled from title memory that no slot names, idle 4 frames and:
+    /// The D3D12 path's `let_go_idle` with its keep rule (`vram_keep`), at each present, for the
+    /// card's line and GTT's apart (`let_go_from`). Only images of textures filled from title memory
+    /// that no slot names, idle 4 frames, in the memory of the line, and:
     /// - under the line less 2 % of the budget: none go;
     /// - up to the line plus 5 %: those idle 5 s, oldest first, until 5 % under the line;
     /// - beyond: those idle 1.5 s, the same way.
+    ///
     /// They are retired once the GPU is past them and made again from title memory when a slot or
     /// a copy names them (`ensure_image`). `VKB_TEXTURE_SWEEP=0`: none go.
     pub(crate) fn let_go_idle(&mut self) {
@@ -132,13 +137,43 @@ impl VulkanBackend {
         }
         let Some((ov, og, budget)) = self.over_line() else { return };
         let pct = (budget / 100) as i64;
-        let over = ov.max(og);
-        if over < -2 * pct {
+        // Each line lets go textures of its own memory: one in VRAM gives nothing back to GTT. With both lines in
+        // one `max`, a full GTT (title memory) let go VRAM textures the card had room for, and they were made
+        // again at their next use (the churn of a session: 381,786 let go, 1,175,026 refills refused).
+        let t0 = crate::tick::Tick::now();
+        let swept = self.let_go_from(ov, pct, false) | self.let_go_from(og, pct, true) | self.back_to_vram(ov, pct);
+        if !swept {
             return;
         }
-        let t0 = crate::tick::Tick::now();
+        self.texw.publish();
+        self.room_at.0 = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        self.pf("tex: let go idle (sweep)", t0);
+    }
+
+    /// `let_go_idle` for one line: `over` bytes past it, the textures in GTT (`gtt`) or in VRAM. Whether it ran.
+    fn let_go_from(&mut self, over: i64, pct: i64, gtt: bool) -> bool {
+        if over < -2 * pct {
+            return false;
+        }
         let ms = if over <= 5 * pct { 5000 } else { 1500 };
-        let mut to_free = over + 5 * pct;
+        self.let_go(over + 5 * pct, ms, gtt)
+    }
+
+    /// Textures spilled to GTT come back to VRAM when the card has room again: with the card more than 7 % of
+    /// its budget under its line, idle GTT textures (5 s) are let go, at most 64 MB every 30th present (the idle
+    /// list is sorted each time) and never past 5 % under the line, and made again in VRAM at their next use
+    /// (`texture_place`). Before each line freed its
+    /// own memory, letting them go for the card's line did this by accident.
+    fn back_to_vram(&mut self, ov: i64, pct: i64) -> bool {
+        if ov >= -7 * pct || self.life.gtt.is_empty() || !self.frame_no.is_multiple_of(30) {
+            return false;
+        }
+        self.let_go((-ov - 5 * pct).min(64 << 20), 5000, true)
+    }
+
+    /// Lets go up to `to_free` bytes of textures in GTT (`gtt`) or VRAM that no slot names, idle `ms` and 4
+    /// frames, oldest first. Whether it ran.
+    fn let_go(&mut self, mut to_free: i64, ms: u128, gtt: bool) -> bool {
         let frame = self.frame_no;
         let mut idle: Vec<(std::time::Instant, u64)> = self
             .unnamed
@@ -150,6 +185,9 @@ impl VulkanBackend {
         for (_, id) in idle {
             if to_free <= 0 {
                 break;
+            }
+            if self.images.get(&id).is_some_and(|i| self.life.gtt.contains_key(&i.image) != gtt) {
+                continue;
             }
             self.unnamed.remove(&id);
             if !self.evictable(id) || self.naming.contains_key(&id) {
@@ -169,9 +207,7 @@ impl VulkanBackend {
             self.img_slots.remove(&id);
             self.let_go.0 += 1;
         }
-        self.texw.publish();
-        self.room_at.0 = std::time::Instant::now() - std::time::Duration::from_secs(1);
-        self.pf("tex: let go idle (sweep)", t0);
+        true
     }
 }
 

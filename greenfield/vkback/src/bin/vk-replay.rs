@@ -94,13 +94,13 @@ fn main() {
         concat!(env!("CARGO_MANIFEST_DIR"), "/translate/target/release/translate-dir").into(),
         concat!(env!("CARGO_MANIFEST_DIR"), "/tools/dxil-probe").into(),
     );
-    let heap_slots = vkback::layout::heap_slots().unwrap_or_else(|e| usage_error(&e));
+    let heap_slots = vkback::layout::HEAP_SLOTS;
     let cfg = Config { tools, capture: folder.clone(), shaders, skip_upload: refs.iter().copied().collect(), heap_slots, heap_addrs: scan.objects.iter().filter(|o| matches!(o.kind, frame::objects::Kind::Heap { .. })).filter_map(|o| o.addresses.first().map(|a| (o.id, *a))).collect() };
     if let Ok(h) = std::env::var("VKB_TEST_SHADER") {
         let idx = scan.objects.shaders.iter().position(|s| s.hash.iter().map(|b| format!("{b:02x}")).collect::<String>() == h).expect("shader hash") as u32;
         let tools = &cfg.tools;
         let st = &cfg.shaders[idx as usize];
-        tools.prepare(&[st.clone()]);
+        tools.prepare(std::slice::from_ref(st));
         let mut be = VulkanBackend::new(cfg).unwrap();
         for g in [(1, 1, 1), (1, 1, 1)] {
             println!("test dispatch {g:?}: {:?} ms", be.test_dispatch(idx, g));
@@ -255,7 +255,7 @@ fn main() {
                 let mut stats = (f32::MAX, f32::MIN);
                 for i in 0..w * h {
                     let px: [u8; 3] = match d.format {
-                        28 | 29 | 27 => [got[i * 4], got[i * 4 + 1], got[i * 4 + 2]],
+                        27..=29 => [got[i * 4], got[i * 4 + 1], got[i * 4 + 2]],
                         34 => { let g = |c: usize| (f16(u16::from_le_bytes([got[i * 4 + 2 * c], got[i * 4 + 2 * c + 1]])).clamp(0.0, 1.0) * 255.0) as u8; [g(0), g(1), 0] }
                         10 => { let g = |c: usize| (f16(u16::from_le_bytes([got[i * 8 + 2 * c], got[i * 8 + 2 * c + 1]])).clamp(0.0, 1.0) * 255.0) as u8; [g(0), g(1), g(2)] }
                         19 | 20 | 39 | 40 | 41 => { let v = f32::from_le_bytes(got[i * 4..i * 4 + 4].try_into().unwrap()); stats = (stats.0.min(v), stats.1.max(v)); let b = (v.clamp(0.0, 1.0) * 255.0) as u8; [b, b, b] }
@@ -302,7 +302,7 @@ fn main() {
         let (bpp, nch) = match desc.format {
             10 => (8, 4),
             34 => (4, 2),
-            28 | 29 | 27 => (4, 4),
+            27..=29 => (4, 4),
             19 | 20 | 39 | 40 | 41 => (4, 1),
             f => {
                 println!("compare {r:#x}: format {f} not handled");
@@ -312,7 +312,7 @@ fn main() {
         let dec = |b: &[u8], i: usize, c: usize| -> f32 {
             match desc.format {
                 10 | 34 => f16(u16::from_le_bytes([b[i + 2 * c], b[i + 2 * c + 1]])),
-                28 | 29 | 27 => f32::from(b[i + c]) / 255.0,
+                27..=29 => f32::from(b[i + c]) / 255.0,
                 _ => f32::from_le_bytes(b[i..i + 4].try_into().unwrap()),
             }
         };

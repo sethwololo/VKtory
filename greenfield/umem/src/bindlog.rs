@@ -44,7 +44,7 @@ pub fn on() -> bool { log().is_some() }
 /// One line (`ns <text>`); written out once 64 KiB are buffered, besides at each flush.
 pub fn line(text: std::fmt::Arguments) {
     if let Some(m) = log() {
-        let mut g = crate::lockwait::lock(&m).unwrap_or_else(|p| p.into_inner());
+        let mut g = crate::lockwait::lock(m).unwrap_or_else(|p| p.into_inner());
         let _ = writeln!(g.1, "{} {text}", now_ns());
         if g.1.len() >= 64 << 10 {
             let (f, b) = &mut *g;
@@ -96,7 +96,7 @@ pub(crate) unsafe fn detach(instance: &ash::Instance) {
 
 pub(crate) fn bind(start: u64, len: u64, bound: bool) {
     if let Some(m) = log() {
-        let mut g = crate::lockwait::lock(&m).unwrap_or_else(|p| p.into_inner());
+        let mut g = crate::lockwait::lock(m).unwrap_or_else(|p| p.into_inner());
         let _ = writeln!(g.1, "{} {} {start:#x} {len:#x}", now_ns(), if bound { "bind" } else { "unbind" });
     }
 }
@@ -105,7 +105,7 @@ pub(crate) fn bind(start: u64, len: u64, bound: bool) {
 /// (`binds::coalesce`): it never reaches the GPU.
 pub(crate) fn coalesced(start: u64, len: u64) {
     if let Some(m) = log() {
-        let mut g = crate::lockwait::lock(&m).unwrap_or_else(|p| p.into_inner());
+        let mut g = crate::lockwait::lock(m).unwrap_or_else(|p| p.into_inner());
         let _ = writeln!(g.1, "{} coalesced {start:#x} {len:#x}", now_ns());
     }
 }
@@ -115,7 +115,7 @@ pub(crate) fn coalesced(start: u64, len: u64) {
 /// `queued`/`sent`: the binds queued and the SparseMemoryBinds sent after merging (`binds::merge`).
 pub(crate) fn flushed(buffers: usize, number: u64, after: u64, queued: usize, sent: usize) {
     if let Some(m) = log() {
-        let mut g = crate::lockwait::lock(&m).unwrap_or_else(|p| p.into_inner());
+        let mut g = crate::lockwait::lock(m).unwrap_or_else(|p| p.into_inner());
         let _ = writeln!(g.1, "{} flushed {buffers} n={number} after={after} binds={queued}->{sent}", now_ns());
         let (f, b) = &mut *g;
         let _t = crate::span!("bind flush: bind log write");

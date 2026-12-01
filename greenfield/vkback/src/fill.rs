@@ -538,10 +538,10 @@ impl VulkanBackend {
             }
             // The piece's runs: in the host-visible run ring (live), else a buffer of their own.
             let bytes = words.len() as u64 * 4;
-            if self.live && self.run_ring.is_none() {
-                if let Ok(b) = self.d.buffer(64 << 20, vk::BufferUsageFlags::STORAGE_BUFFER, true) {
-                    self.run_ring = Some((b, arena::Ring::new(64 << 20)));
-                }
+            if self.live && self.run_ring.is_none()
+                && let Ok(b) = self.d.buffer(64 << 20, vk::BufferUsageFlags::STORAGE_BUFFER, true)
+            {
+                self.run_ring = Some((b, arena::Ring::new(64 << 20)));
             }
             let tag = self.serial + 1;
             let rb_addr = match self.run_ring.as_mut().and_then(|(b, r)| r.alloc(bytes, tag).map(|off| (b.ptr, b.addr, off))) {
@@ -812,6 +812,7 @@ pub(crate) fn record_detile(d: &impl DetileCmds, layout: vk::PipelineLayout, cb:
 /// The commands `record_detile` records: through the tape (`tape::Tape`, which a taped buffer needs) or straight
 /// to the device (`dev::Dev`, one-shots).
 pub(crate) trait DetileCmds {
+    #[allow(clippy::too_many_arguments)]
     unsafe fn cmd_pipeline_barrier(&self, cb: vk::CommandBuffer, s: vk::PipelineStageFlags, t: vk::PipelineStageFlags, dep: vk::DependencyFlags, m: &[vk::MemoryBarrier<'_>], b: &[vk::BufferMemoryBarrier<'_>], i: &[vk::ImageMemoryBarrier<'_>]);
     unsafe fn cmd_bind_pipeline(&self, cb: vk::CommandBuffer, bp: vk::PipelineBindPoint, p: vk::Pipeline);
     unsafe fn cmd_push_constants(&self, cb: vk::CommandBuffer, layout: vk::PipelineLayout, stages: vk::ShaderStageFlags, offset: u32, c: &[u8]);
@@ -902,7 +903,7 @@ mod tests {
             let desc = ResourceDesc { dimension: 3, alignment: 0, width: 256, height: 256, depth_or_array: 1, mips: 0, format, samples: 1, quality: 0, layout, flags: 0 };
             let info = TextureInfo::build(TexKey::Object(1), desc, Some(0x10000), None, 0).unwrap();
             let frame::texture::Source::TitleMemory { tiled_bytes, .. } = info.source else { panic!() };
-            let tiled: Vec<u8> = (0..tiled_bytes).map(|i| (i * 31 >> 3) as u8).collect();
+            let tiled: Vec<u8> = (0..tiled_bytes).map(|i| ((i * 31) >> 3) as u8).collect();
             let want = info.detile(&tiled).unwrap();
             let (words, bytes) = split_runs(info.detile_runs().unwrap());
             assert!(!bytes.is_empty(), "fmt {format} layout {layout:#x}: no byte runs");
@@ -950,7 +951,7 @@ mod tests {
             let desc = ResourceDesc { dimension: 3, alignment: 0, width: w, height: h, depth_or_array: 1, mips: 0, format, samples: 1, quality: 0, layout, flags: 0 };
             let info = TextureInfo::build(TexKey::Object(1), desc, Some(0x10000), None, 0).unwrap();
             let frame::texture::Source::TitleMemory { tiled_bytes, .. } = info.source else { panic!() };
-            let tiled: Vec<u8> = (0..tiled_bytes).map(|i| (i * 2654435761 >> 13) as u8).collect();
+            let tiled: Vec<u8> = (0..tiled_bytes).map(|i| ((i * 2654435761) >> 13) as u8).collect();
             let want = info.detile(&tiled).unwrap();
             let (words, bytes) = split_runs(info.detile_runs().unwrap());
             let usage = vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST;

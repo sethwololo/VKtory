@@ -47,12 +47,12 @@ pub fn collect(scan: &Scan, heap: (u64, u64), want: impl Fn(usize) -> bool) -> i
                 }
             }
             Parsed::Same { addr, len, offset, .. } => {
-                if addr < hi && addr + u64::from(len) > lo {
-                    if let Some(f) = &same {
-                        buf.resize(len as usize, 0);
-                        if vicrec::fileat::read_exact_at(&f, &mut buf, offset).is_ok() {
-                            mem.write(addr, &buf);
-                        }
+                if addr < hi && addr + u64::from(len) > lo
+                    && let Some(f) = &same
+                {
+                    buf.resize(len as usize, 0);
+                    if vicrec::fileat::read_exact_at(f, &mut buf, offset).is_ok() {
+                        mem.write(addr, &buf);
                     }
                 }
             }

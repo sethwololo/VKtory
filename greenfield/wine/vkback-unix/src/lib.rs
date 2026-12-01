@@ -38,7 +38,7 @@ fn fail(e: Error) -> i64 {
         Error::UnknownBlock => -2,
         Error::NoMemoryType(_) => -19,
         Error::OutOfMemory(_) => -12,
-        Error::Vulkan(r) => -1000 - r.as_raw() as i64 * -1,
+        Error::Vulkan(r) => -1000 - -(r.as_raw() as i64),
         Error::Os(e) => -(e.raw_os_error().unwrap_or(5) as i64),
         Error::Setup(_) => -5,
     }
@@ -149,10 +149,8 @@ extern "C" fn init(args: *mut c_void) -> i32 {
         // perf (`perf record -t <tid>`) needs the process dumpable: ptrace's read check.
         unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0) };
     }
-    let mut cfg = Config::default();
     // vkback renders on this device: every feature, and the surface extensions.
-    cfg.full_features = true;
-    cfg.gpu_crash_info = vkback::host::checkpoints_on();
+    let mut cfg = Config { full_features: true, gpu_crash_info: vkback::host::checkpoints_on(), ..Default::default() };
     if c.a[1] != 0 { cfg.vram_limit = Some(c.a[1]); }
     if c.a[2] != 0 { cfg.chunk_size = c.a[2]; }
     cfg.log = std::sync::Arc::new(|s| eprintln!("umem: {s}"));
@@ -452,15 +450,7 @@ fn renderer(rx: std::sync::mpsc::Receiver<Vec<u8>>) {
         STOPPED.store(true, Relaxed);
         return;
     }
-    let heap_slots = match vkback::layout::heap_slots() {
-        Ok(n) => n,
-        Err(e) => {
-            log_line(&format!("vkback live: renderer did not start: {e}"));
-            eprintln!("vkback live: ERROR renderer did not start: {e}");
-            STOPPED.store(true, Relaxed);
-            return;
-        }
-    };
+    let heap_slots = vkback::layout::HEAP_SLOTS;
     let cfg = vkback::Config { tools, capture: dir.clone(), shaders: vec![], skip_upload: Default::default(), heap_slots, heap_addrs: Default::default() };
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<vkback::live::Live, String> {
         let dev = vkback::dev::Dev::from_umem(m.clone())?;

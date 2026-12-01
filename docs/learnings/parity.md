@@ -32,6 +32,7 @@ for it. vkback must now do that work itself. Update a row in the same commit tha
   - **flat blocks:** depth bounds (1), stencil SRVs (2), the stencil twin (3);
   - **hair:** interlock (5), alpha to coverage (6), restart (10);
   - **glyphs:** A8 and component swizzles (4), GPU writes that never dirty textures (7).
+    A8 is fixed (a8-unorm.md, 2026-11-30): A8_UNORM_KHR without swizzle, as vkd3d-proton.
 - History: almost all victory-gpu texture, resource and descriptor code arrived in the fxceless squash
   **578d459c**, so most rows have no per-mechanism commit. The run named is the one in the code comment
   (fxceless run numbers). Rows from upstream name the upstream commit.

@@ -141,6 +141,7 @@ pub(crate) fn after_op(label: &str, pipeline: u64) {
 }
 
 /// A buffer view written over a watched range is reported (slot, SRV or UAV, range), with `VKB_WATCH_BIND=1`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn bind(index: u32, slot_addr: u64, srv: bool, base: u64, rsize: u64, first: u64, num: u64, stride: u32, pipeline: u64) {
     if crate::envc!("VKB_WATCH_BIND").is_err() {
         return;

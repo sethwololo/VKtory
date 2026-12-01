@@ -50,10 +50,10 @@ impl<T: Copy + Default + PartialEq> Paged<T> {
     }
 
     /// Whether `words` are what the slot at `addr` holds in the cache. (Words of all zeros are
-    /// never cached: a view's first word is its tag.)
+    /// the default: an empty slot is no view, nulled at its first read, so a hit is right.)
     #[inline]
     pub fn holds(&mut self, addr: u64, words: T) -> bool {
-        if addr % STEP != 0 {
+        if !addr.is_multiple_of(STEP) {
             return self.odd.get(&addr) == Some(&words);
         }
         let i = ((addr % PAGE) / STEP) as usize;
@@ -62,7 +62,7 @@ impl<T: Copy + Default + PartialEq> Paged<T> {
 
     #[inline]
     pub fn insert(&mut self, addr: u64, words: T) {
-        if addr % STEP != 0 {
+        if !addr.is_multiple_of(STEP) {
             self.odd.insert(addr, words);
             return;
         }
@@ -74,7 +74,7 @@ impl<T: Copy + Default + PartialEq> Paged<T> {
 
     #[inline]
     pub fn remove(&mut self, addr: u64) {
-        if addr % STEP != 0 {
+        if !addr.is_multiple_of(STEP) {
             self.odd.remove(&addr);
             return;
         }
@@ -87,7 +87,7 @@ impl<T: Copy + Default + PartialEq> Paged<T> {
     /// The value at `addr` (`T::default()` when none).
     #[inline]
     pub fn get(&mut self, addr: u64) -> T {
-        if addr % STEP != 0 {
+        if !addr.is_multiple_of(STEP) {
             return self.odd.get(&addr).copied().unwrap_or_default();
         }
         let i = ((addr % PAGE) / STEP) as usize;

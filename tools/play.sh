@@ -7,6 +7,8 @@
 #   AUTOPRESS=0     do not press Enter (pad A) at start-up; by default it is pressed every 2 s until the
 #                   world shows (>= 1000 draws a frame three samples in a row), then you drive
 #   STORE_WARM=0    skip the shader store's warm step (tools/store-warm.sh)
+#   VKTORY_CONSOLE=series-s   run the title's Series S version (default: series-x); the console the title
+#                   sees is also written to <run>/console.txt
 #   MEASURE=1       with VKTORY_LOCK=1: also hold the build lock for the whole run (measurement runs)
 #   EXTRA_ENV="A=1 B=2"  more switches (each VKB_*/UMEM_*/VICTORY_* switch is documented where it is read;
 #                   the list is greenfield/tools/policy/toggles.txt)
@@ -20,8 +22,18 @@ need "$B/translate-dir" "translate-dir (tools/build.sh)"
 need "$B/rect-gs" "rect-gs (tools/build.sh)"
 need "$VKTORY_GAME_DIR/$VKTORY_TITLE_EXE" "the title executable (VKTORY_GAME_DIR, VKTORY_TITLE_EXE)"
 
+# The console model the title sees, passed to `victory.exe run --console` (`apps/victory/src/main.rs`,
+# `Console`). Checked before anything starts: a typo must not run the other version.
+VKTORY_CONSOLE=${VKTORY_CONSOLE:-series-x}
+case "$VKTORY_CONSOLE" in
+    series-x|series-s) ;;
+    *) echo "VKTORY_CONSOLE=$VKTORY_CONSOLE (want series-x or series-s)" >&2; exit 2 ;;
+esac
+export VKTORY_CONSOLE
+
 D=$VKTORY_RUNS/$(date +%Y%m%d-%H%M%S)
 mkdir -p "$D"
+printf '%s\n' "$VKTORY_CONSOLE" > "$D/console.txt"
 cat "$B/commit.txt" > "$D/build.txt" 2>/dev/null || true
 
 "$(dirname "$0")/store-warm.sh" "$B" > "$D/store-warm.txt" 2>&1 || echo "store warm failed (see $D/store-warm.txt); the run translates on its own"
@@ -56,9 +68,9 @@ run() {
     [ "${AUTOPRESS:-1}" = 1 ] && { autopress > "$D/autopress.txt" 2>&1 & }
     local rc=0
     if [ -n "${RUN_SECS:-}" ] && [ "$RUN_SECS" != 0 ]; then
-        timeout "$RUN_SECS" "$VKTORY_ROOT/tools/proton-run.sh" "$B/victory.exe" run "$VKTORY_GAME_DIR/$VKTORY_TITLE_EXE" --execute > "$D/log.txt" 2>&1 || rc=$?
+        timeout "$RUN_SECS" "$VKTORY_ROOT/tools/proton-run.sh" "$B/victory.exe" run "$VKTORY_GAME_DIR/$VKTORY_TITLE_EXE" --execute --console "$VKTORY_CONSOLE" > "$D/log.txt" 2>&1 || rc=$?
     else
-        "$VKTORY_ROOT/tools/proton-run.sh" "$B/victory.exe" run "$VKTORY_GAME_DIR/$VKTORY_TITLE_EXE" --execute > "$D/log.txt" 2>&1 || rc=$?
+        "$VKTORY_ROOT/tools/proton-run.sh" "$B/victory.exe" run "$VKTORY_GAME_DIR/$VKTORY_TITLE_EXE" --execute --console "$VKTORY_CONSOLE" > "$D/log.txt" 2>&1 || rc=$?
     fi
     # On a line of its own: a killed run leaves the last log line cut.
     printf '\nEXIT %s\n' "$rc" >> "$D/log.txt"

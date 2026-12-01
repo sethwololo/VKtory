@@ -256,6 +256,12 @@ pub(crate) fn monotonic_ns() -> u64 {
     (c as u128 * 1_000_000_000 / f as u128) as u64
 }
 
+/// Ends the process now with exit code 1, without atexit or unwinding (a rejected sparse bind, binds.rs).
+pub(crate) fn exit_failure() -> ! {
+    unsafe { TerminateProcess(GetCurrentProcess(), 1) };
+    unreachable!("TerminateProcess returned")
+}
+
 pub(crate) fn kill_now() -> ! {
     unsafe { TerminateProcess(GetCurrentProcess(), 3) };
     unreachable!("TerminateProcess returned")

@@ -116,15 +116,15 @@ impl VulkanBackend {
             self.shown.0.resize(i + 1, 0);
         }
         let old = std::mem::replace(&mut self.shown.0[i], image.map_or(0, |m| m.as_raw()));
-        if old != 0 {
-            if let Some(n) = self.shown.1.get_mut(&old) {
-                *n -= 1;
-                if *n == 0 {
-                    self.shown.1.remove(&old);
-                    // The last slot of an image kept for its slots (`retire_image`) shows something else.
-                    if let Some((views, img)) = self.kept_shown.remove(&old) {
-                        self.retired.push((self.serial + 1, views, Some(img)));
-                    }
+        if old != 0
+            && let Some(n) = self.shown.1.get_mut(&old)
+        {
+            *n -= 1;
+            if *n == 0 {
+                self.shown.1.remove(&old);
+                // The last slot of an image kept for its slots (`retire_image`) shows something else.
+                if let Some((views, img)) = self.kept_shown.remove(&old) {
+                    self.retired.push((self.serial + 1, views, Some(img)));
                 }
             }
         }

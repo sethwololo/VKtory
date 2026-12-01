@@ -136,6 +136,13 @@ time and owner (a docs/TASKS.md heading that quotes the kind's text; open issues
 after every game run"). `tools/play.sh` runs it when the game exits (`LOUD_ISSUES=1` adds the issue lookup);
 `--strict` exits 3 when a kind has no owner. Matching rules are in the script's docstring.
 
+### Thread stacks at set times (VICTORY_STACKS)
+`VICTORY_STACKS=<s>,<s>,...` (victory-loader `stacks.rs`; `VICTORY_STACKS_REGS=1` adds registers) prints every
+thread's stack as module+rva at those seconds: the way to find what the title waits on. **Limit:** it suspends each
+thread with `SuspendThread`, which Wine delivers as SIGUSR1; a run with it once ended in a nested exception inside
+Wine's `usr1_handler` that the same run without it did not show (issue #62). So in a crash hunt, a fault right after
+a sample is suspect: repeat without `VICTORY_STACKS` before reading it as the title's.
+
 ### Rule-32 errors and strict mode (VKB_STRICT)
 - **Answers:** which title data or calls broke what our code expects in a run (unknown resources, uncommitted memory,
   address 0 handed to the GPU, unsupported views/copies, short title structs, unmapped formats/topologies, clamp.comp
@@ -315,13 +322,16 @@ after every game run"). `tools/play.sh` runs it when the game exits (`LOUD_ISSUE
   (greenfield/save).
 - **Cost:** nothing measurable (a few lines per save). **Limits:** drops lines if stderr stalls (counted).
 
-### victory-hle unit tests under wine (xtest.sh)
+### victory-hle unit tests under wine
 - **Answers:** whether victory-hle's lib tests pass (they only build for Windows with `--features diagnostics`).
-- **Run:** build `tools/lock.sh build save-xtest cargo xwin test --no-run -p victory-hle --features diagnostics --target
-  x86_64-pc-windows-msvc -j 6 > <scratch>/save-fix/xtest-build.log 2>&1`, then `<scratch>/save-fix/xtest.sh
-  [filter]` (`W=<worktree>`; output in xtest-out.txt). Needs the untracked victory-loader `pool_sites.rs` in the
-  worktree (copy from VIctory-gf-mainmerge).
-- **Cost:** ~2-5 min build, ~10 s run, no GPU lock. **Limits:** the NTFS link-limit test always fails under wine.
+- **Run:** `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER=$PWD/tools/proton-run.sh cargo xwin test -p victory-hle
+  --lib --features diagnostics --target x86_64-pc-windows-msvc -j 6` (a test-name filter goes after `--`).
+  When the worktree is on a path this wine cannot see (a `/run/host/...` mount), build with `--no-run`, copy
+  the exes from `target/x86_64-pc-windows-msvc/debug/deps/` into a `$HOME` directory and run
+  `tools/proton-run.sh <dir>/victory_hle-*.exe` (and the `tests/*-*.exe` binaries) from there.
+- **Cost:** ~2-5 min build, ~10 s run, no GPU lock. **Limits:** the NTFS link-limit test always fails under
+  wine (it needs a real NTFS temp folder); 2026-12-01: 169 passed, that 1 failed, 2 ignored, the three
+  integration tests pass.
 
 ## Standalone Vulkan tools (greenfield/tools)
 - `vk-replay <capture> --containers DIR --present N` replays a captured present using the capture's
@@ -351,6 +361,25 @@ after every game run"). `tools/play.sh` runs it when the game exits (`LOUD_ISSUE
   `docs/learnings/windows-nvidia.md`.
 - **Cost and limits:** seconds; 64 MiB allocations at fixed addresses 0x20_0000_0000 and up. It does not probe
   an access to a hole in title memory, which would be a device loss.
+### One-mutable-binding descriptor heap probe (vk-mutprobe, 2026-12-01)
+- **Answers:** whether set 0's seven typed bindings can become one `VK_DESCRIPTOR_TYPE_MUTABLE_EXT` binding
+  (docs/TASKS.md "Descriptor heap as one array", issue #57): extension/feature/`VK_EXT_descriptor_heap`
+  presence, per-type descriptor sizes, the one-binding layout's size against `layout::make`'s, whether the
+  real 3,342,336-slot buffer allocates device local and BAR-mapped, and - by dispatching a test shader - how
+  one mutable slot serves every access kind, what `vkGetDescriptorEXT` for `MUTABLE_EXT` returns, where
+  concrete-type descriptors must sit in the slot, the null forms, and the ACO assembly that shows the
+  driver's own descriptor loads. Answers so far on the reference card: in the tool's output header (learnings
+  descriptor-heap-array.md). No game run.
+- **Run:** `cargo run -p vkback --bin vk-mutprobe` (needs `spirv-as` on PATH; `--asm <file>` writes the test
+  shader's ACO assembly). Under the validation layer for the VVL view: the rule-35 environment variables
+  around it. Cross-family reads (an image descriptor's bytes through a buffer op) fault the GPU; the tool
+  only dispatches same-family reads and one valid descriptor per slot.
+- **Where:** vkback `src/bin/vk-mutprobe.rs` (self-contained device, the test SPIR-V in the file).
+- **Cost:** seconds; the sizes section allocates the full 102 MiB layout briefly.
+- **Limits:** RADV/GFX12 only in what it proves (the payload layout is the driver's); the mutable-typed
+  `vkGetDescriptorEXT` route is dumped, not dispatched (a half-written slot's buffer address is garbage and
+  faults).
+
 ## Vulkan API misuse
 
 ### Vulkan validation run (AGENTS.md rule 35)

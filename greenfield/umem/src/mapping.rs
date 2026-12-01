@@ -231,7 +231,7 @@ impl Memory {
     pub fn view(&self, block: &Block, offset: u64, len: u64, at: usize) -> Result<()> {
         let _send = self.send_after(); // binds this prepared go out after the lock (binds.rs `send`)
         Self::check_range(at, len)?;
-        if offset % PAGE != 0 || offset.checked_add(len).map_or(true, |e| e > block.len) {
+        if !offset.is_multiple_of(PAGE) || offset.checked_add(len).is_none_or(|e| e > block.len) {
             return Err(Error::Invalid("view outside block / unaligned offset"));
         }
         let st = self.lock_state();
@@ -367,7 +367,7 @@ impl Memory {
     /// `chunk_size` buffer objects (e.g. 2-64 MiB) the first time a view
     /// shows them. Nothing is allocated here.
     pub fn create_pool(&self, kind: Kind, size: u64, chunk_size: u64) -> Result<Pool> {
-        if size == 0 || chunk_size == 0 || chunk_size % PAGE != 0 || chunk_size > self.max_bo || size % chunk_size != 0 {
+        if size == 0 || chunk_size == 0 || !chunk_size.is_multiple_of(PAGE) || chunk_size > self.max_bo || !size.is_multiple_of(chunk_size) {
             return Err(Error::Invalid("pool size must be a multiple of a 4 KiB-aligned chunk size <= max_bo"));
         }
         let mut st = self.lock_state();
@@ -421,7 +421,7 @@ impl Memory {
             let held = crate::span!("held pool_view");
             let Some(p) = st.pools.get(&pool.0) else { break Err(Error::UnknownBlock) };
             let (size, cs, block, kind) = (p.size, p.chunk_size, p.block, want.unwrap_or(p.kind));
-            if offset % PAGE != 0 || offset.checked_add(len).map_or(true, |e| e > size) {
+            if !offset.is_multiple_of(PAGE) || offset.checked_add(len).is_none_or(|e| e > size) {
                 break Err(Error::Invalid("pool view outside pool / unaligned offset"));
             }
             let (first, last) = ((offset / cs) as usize, ((offset + len - 1) / cs) as usize);
@@ -521,7 +521,7 @@ impl Memory {
         let _send = self.send_after(); // binds this prepared go out after the lock (binds.rs `send`)
         let st = self.lock_state();
         let cs = st.pools.get(&pool.0).ok_or(Error::UnknownBlock)?.chunk_size;
-        let (first, last) = ((offset + cs - 1) / cs, (offset + len) / cs);
+        let (first, last) = (offset.div_ceil(cs), (offset + len) / cs);
         let backed = |st: &State| -> Vec<u32> {
             st.pools.get(&pool.0).map_or(vec![], |p| (first..last).filter_map(|i| p.backing.get(i as usize).copied().flatten().map(|b| b.0)).collect())
         };

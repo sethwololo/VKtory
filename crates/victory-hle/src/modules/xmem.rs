@@ -218,11 +218,6 @@ pub extern "system" fn XMemVirtualAlloc(
     if !grid && !at.is_null() && !placeholder && constrained && kind & MEM_COMMIT != 0 {
         super::umem::commit_range(asked, protect, false, at as usize, size);
     }
-    if whole && !at.is_null() {
-        committed_whole().insert(at as usize, size);
-    }
-    if !at.is_null() {
-    }
     if !at.is_null() && !placeholder {
         victory_gpu::title_memory_allocated(at as usize, size);
     } else if !at.is_null() {
@@ -1863,11 +1858,6 @@ const GROUP: usize = 64;
 /// queue once at a time. In a bench (60,000 views, five threads changing
 /// protections) one thread mapped 1,500 pages a second, eight 30,000.
 fn side_by_side() -> usize {
-    // Diagnostics: 1 and 8 by turns.
-    #[cfg(all(windows, feature = "diagnostics"))]
-    if let Some(on) = victory_gpu::switched("VICTORY_MAP_THREADS") {
-        return if on { 8 } else { 1 };
-    }
     match asked_threads() {
         Some(n) => n,
         None if BUSY.2.load(Ordering::Relaxed) => WIDE,
@@ -2365,6 +2355,7 @@ fn hide(at: usize, len: usize, pool: bool) -> bool {
 /// - our CPU reads of GPU wait values (vkback `peek_small`): from umem's backing (`read_backing`);
 /// - kernel writes the title asks for (ReadFile into such a page): refused by the kernel, as on the
 ///   console; files.rs names them (rule 32).
+///
 /// A range across two spaces is not GPU-only (title reservations do not overlap).
 pub(crate) fn gpu_only_space(base: usize, len: usize) -> bool {
     use super::viewspace::{GPU_ONLY, class_at};

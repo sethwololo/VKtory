@@ -384,7 +384,7 @@ impl<'a> Replayer<'a> {
             self.stats.slot_reads += 1;
             let resolved = self.resolver.resolve(r.addr, r.words);
             let class = match &resolved {
-                Resolved::View(v) => format!("{}", view_class(v)),
+                Resolved::View(v) => view_class(v).to_string(),
                 Resolved::NotAView(0) => "empty slot (tag 0)".into(),
                 Resolved::NotAView(t) if *t == crate::views::RTV_TAG || *t == crate::views::DSV_TAG => "target record".into(),
                 Resolved::NotAView(_) => "other content (not a descriptor, see raw slots)".into(),
@@ -409,16 +409,16 @@ impl<'a> Replayer<'a> {
                     }
                 }
             }
-            if let Resolved::NotAView(t) = &resolved {
-                if *t != 0 && *t != crate::views::RTV_TAG && *t != crate::views::DSV_TAG {
-                    let class = self.raw_class(c, r.addr);
-                    *self.stats.raw_by_class.entry(format!("{class:?}").split(' ').next().unwrap().split('{').next().unwrap().trim().to_owned()).or_default() += 1;
-                    let full = self.full32.get(&(c.slots.0 as usize + j)).copied();
-                    if full.is_some() {
-                        self.stats.raw_with_full += 1;
-                    }
-                    be.write_raw_slot(&RawSlot { addr: r.addr, words: r.words, full, class });
+            if let Resolved::NotAView(t) = &resolved
+                && *t != 0 && *t != crate::views::RTV_TAG && *t != crate::views::DSV_TAG
+            {
+                let class = self.raw_class(c, r.addr);
+                *self.stats.raw_by_class.entry(format!("{class:?}").split(' ').next().unwrap().split('{').next().unwrap().trim().to_owned()).or_default() += 1;
+                let full = self.full32.get(&(c.slots.0 as usize + j)).copied();
+                if full.is_some() {
+                    self.stats.raw_with_full += 1;
                 }
+                be.write_raw_slot(&RawSlot { addr: r.addr, words: r.words, full, class });
             }
             if let Resolved::View(v) = &resolved {
                 self.note_view_textures(v, c.seq);

@@ -24,9 +24,8 @@ fn main() {
                 Entry::ListResetX | Entry::DispatchX | Entry::CopyResourceX | Entry::CopyTextureRegionX => {}
                 _ => { if let Some(v) = open.get_mut(&c.this) { v.push(idx) } }
             }
-        } else if e == Entry::Execute && span.contains(&idx) {
-            if let Ok(r) = scan.log.decode(&c) { if let Call::Execute { lists } = r.call { for l in lists { if let Some(v) = closed.get(&l) { executed.push((idx, v.clone())); } } } }
-        }
+        } else if e == Entry::Execute && span.contains(&idx)
+            && let Ok(r) = scan.log.decode(&c) && let Call::Execute { lists } = r.call { for l in lists { if let Some(v) = closed.get(&l) { executed.push((idx, v.clone())); } } }
     }
     #[derive(Default, Debug)]
     struct Pass { list: u64, first: usize, last: usize, rts: Vec<u64>, depth: u64, draws: u32, idraws: u32, disp: u32, mesh: u32, indirect: u32, clears: u32, dclears: u32, barriers: u32, pipes: BTreeSet<u64>, calls: u32, exec_at: usize, slots: usize }

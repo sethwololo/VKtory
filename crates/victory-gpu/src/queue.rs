@@ -215,6 +215,8 @@ const TIMESTAMP_FREQUENCY: u64 = 100_000_000;
 /// What a list's bottom-of-pipe write stores when the list has run.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Written {
+    // D3D12-path state the vkback route does not read; goes with TASKS.md "Slim victory-gpu".
+    #[allow(dead_code)]
     Value(u64),
     /// The GPU clock: [`TIMESTAMP_FREQUENCY`] ticks per second since the
     /// process started (our GPU work is done on the CPU's timeline).

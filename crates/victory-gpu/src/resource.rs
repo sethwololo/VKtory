@@ -818,6 +818,7 @@ fn resource<'a>(this: This) -> &'a Resource {
     unsafe { &*this.cast::<Resource>() }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn hand_out_resource(
     desc: ResourceDesc,
     heap: HeapProperties,

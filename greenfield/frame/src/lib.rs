@@ -39,7 +39,6 @@ pub mod rawdesc;
 pub mod rd;
 pub mod texture;
 pub mod tiling;
-pub mod vkformat;
 pub mod replay;
 pub mod scan;
 pub mod snapshot;

@@ -28,6 +28,7 @@ pub mod shader;
 pub mod viewdesc;
 pub mod live;
 pub mod switches;
+mod triggers;
 mod remade;
 mod selfread;
 pub mod present;
@@ -292,7 +293,6 @@ pub struct VulkanBackend {
     samplers: Vec<vk::Sampler>,
     // objects
     images: HashMap<u64, Img>,
-    graveyard: Vec<Img>,
     /// Objects destroyed once the timeline passes the serial (the last batch that may use them):
     /// images of destroyed resources and their views.
     retired: Vec<(u64, Vec<vk::ImageView>, Option<Img>)>,
@@ -321,7 +321,6 @@ pub struct VulkanBackend {
     views_of: HashMap<vk::Image, Vec<ViewKey>>,
     /// `over_line`'s sum of target bytes and when it was taken.
     target_bytes: std::cell::Cell<(Option<std::time::Instant>, u64)>,
-    nulls: HashMap<(u32, bool), (Img, vk::ImageView)>,
     pipelines: HashMap<u64, PipelineInfo>,
     built: HashMap<u64, Pipe>,
     heaps: HashMap<u64, Heap>,
@@ -425,7 +424,6 @@ pub struct VulkanBackend {
     pub min_lod_views: u64,
     /// Our root buffers: the stride table (t255) and a zeroed buffer.
     zero_buf: Option<Buf>,
-    dummy_buf: Option<Buf>,
     strides: Option<Buf>,
     /// `VKB_DBUF0_SENTINEL`: the old resource descriptor buffer, kept, and its canary (desccheck.rs).
     sentinel: Option<(Buf, Buf)>,
@@ -540,8 +538,6 @@ pub struct VulkanBackend {
     inflight_temps: Vec<(u64, Vec<Buf>)>,
     /// Live: textures by console tiling (linear, swizzled, XOR host-rendered, other, XOR from title memory) at creation.
     pub tex_tiling: [u64; 5],
-    /// Live: linear textures bound in place over title memory (`VKB_LINEAR_INPLACE=0`: filled).
-    linear_inplace: bool,
     pub tex_in_place: u64,
     /// The pipeline cache (saved under ~/.cache/victory/vkback, `pipejob`), and when it was last
     /// saved with how many pipelines built then.
@@ -648,10 +644,8 @@ pub struct VulkanBackend {
     /// gpuprof.rs: the profiled frame's indirect ops (pipeline, scratch slot offset, kind code), so
     /// the report can give the clamped argument sizes per pipeline.
     prof_indirect: Vec<(u64, u64, u32)>,
-    /// The per-format clear value conversion (clear.rs `color_value`) on; `VKB_CLEAR_CONVERT=0` turns it
-    /// off (A/B; s1 switched it within one run through a `<shot>.convert` trigger since removed).
-    /// Owner: correctness/sentinel agent. Removed once a run on main with it on has shown nothing
-    /// that needs the float bits back (the c5/c5b losses were a build confound, correctness.md).
+    /// The per-format clear value conversion (clear.rs `color_value`); always on since the
+    /// float-bits A/B was answered.
     pub clear_convert: bool,
     pub sync_stats: SyncStats,
 }
@@ -691,7 +685,6 @@ impl VulkanBackend {
         // Live (no capture): no host.bin, the index is empty.
         let host = if host_path.exists() { hostbin::index(&host_path).map_err(|e| format!("host.bin: {e}"))? } else { HostIndex { packed: false, textures: vec![] } };
         let n = cfg.heap_slots;
-        let all = vk::ShaderStageFlags::ALL;
         let e = |x: vk::Result| format!("vulkan: {x}");
         unsafe {
             let layout = layout::make(&d, n)?;
@@ -751,7 +744,6 @@ impl VulkanBackend {
                 inflight: vec![],
                 samplers,
                 images: HashMap::new(),
-                graveyard: vec![],
                 retired: vec![],
                 attach_cache: HashMap::new(),
                 arena: Default::default(),
@@ -766,7 +758,6 @@ impl VulkanBackend {
                 views: HashMap::new(),
                 views_of: HashMap::new(),
                 target_bytes: Default::default(),
-                nulls: HashMap::new(),
                 pipelines: HashMap::new(),
                 built: HashMap::new(),
                 heaps: HashMap::new(),
@@ -817,7 +808,6 @@ impl VulkanBackend {
                 placed_gone: 0,
                 min_lod_views: 0,
                 zero_buf: None,
-                dummy_buf: None,
                 strides: None,
                 sentinel: None,
                 buffers: HashMap::new(),
@@ -896,7 +886,6 @@ impl VulkanBackend {
                 setup_bytes: 0,
                 inflight_temps: vec![],
                 tex_tiling: [0; 5],
-                linear_inplace: crate::envc!("VKB_LINEAR_INPLACE").map_or(true, |v| v != "0"),
                 tex_in_place: 0,
                 pcache: vk::PipelineCache::null(),
                 pcache_path: None,
@@ -949,6 +938,7 @@ impl VulkanBackend {
                 since: (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE),
                 body_ops: 0,
                 merge_pass: crate::envc!("VKB_MERGE_PASS").map_or(true, |v| v != "0"),
+                clear_convert: true,
                 pass_open: None,
                 bound: (vk::CommandBuffer::null(), [vk::Pipeline::null(); 2], [vk::PipelineLayout::null(); 2]),
                 marks_on: crate::envc!("VKB_MARKS").map_or(true, |v| v != "0"),
@@ -956,7 +946,6 @@ impl VulkanBackend {
                 mark_tags: vec![],
                 prof_tags: gpuprof::ProfTags::default(),
                 prof_indirect: vec![],
-                clear_convert: crate::envc!("VKB_CLEAR_CONVERT").map_or(true, |v| v != "0"),
                 sync_stats: SyncStats::default(),
             };
             be.mk_pool = be.d.dev.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(MK_CAP), None).map_err(|e| format!("timestamp pool: {e}"))?;
@@ -1058,8 +1047,6 @@ impl VulkanBackend {
         out
     }
 
-    /// `binding`: 2 UTB, 3 STB, 4/5 SSBO, 6 UBO. `addr` 0 gives the null descriptor.
-
     fn sampler_blob(&self, s: vk::Sampler) -> Blob {
         let mut out = Blob::new(self.sampler_size);
         let g = vk::DescriptorGetInfoEXT::default().ty(vk::DescriptorType::SAMPLER).data(vk::DescriptorDataEXT { p_sampler: &s });
@@ -1075,13 +1062,13 @@ impl VulkanBackend {
     pub(crate) fn queue_write_raw(&mut self, buf: vk::Buffer, off: u64, bytes: &[u8]) {
         if self.direct {
             // An Execute's slots made aside: behind the helper's jobs, in order (`descjob`).
-            if self.collecting() {
-                if let Some(sel) = self.sel_of(buf) {
-                    let mut data = [0u8; DESC_MAX];
-                    data[..bytes.len()].copy_from_slice(bytes);
-                    self.desc_job(descjob::Job::Bytes { sel, len: bytes.len() as u8, off, data });
-                    return;
-                }
+            if self.collecting()
+                && let Some(sel) = self.sel_of(buf)
+            {
+                let mut data = [0u8; DESC_MAX];
+                data[..bytes.len()].copy_from_slice(bytes);
+                self.desc_job(descjob::Job::Bytes { sel, len: bytes.len() as u8, off, data });
+                return;
             }
             // (As `run_job`'s check, for the bytes written without a job: image and sampler
             // descriptors, audit A0.)
@@ -1532,15 +1519,14 @@ impl VulkanBackend {
         let Some(t) = self.host.textures.iter().find(|t| t.resource == id && t.which == 0) else { return Ok(()) };
         let mut data = hostbin::read_data(&self.host_path, self.host.packed, t).map_err(|e| e.to_string())?;
         // Test hook: VKB_FILL=0xRES=value replaces an R32_FLOAT texture's contents with a constant ramp.
-        if let Ok(f) = crate::envc!("VKB_FILL") {
-            if let Some((r, v)) = f.split_once('=') {
-                if u64::from_str_radix(r.trim_start_matches("0x"), 16) == Ok(id) && img.bpp == 4 {
-                    let v: f32 = v.parse().unwrap_or(0.5);
-                    let w = img.desc.width as usize;
-                    for (i, c) in data.chunks_exact_mut(4).enumerate() {
-                        c.copy_from_slice(&(v * (1.0 + (i % w) as f32 / w as f32) / 2.0).to_le_bytes());
-                    }
-                }
+        if let Ok(f) = crate::envc!("VKB_FILL")
+            && let Some((r, v)) = f.split_once('=')
+            && u64::from_str_radix(r.trim_start_matches("0x"), 16) == Ok(id) && img.bpp == 4
+        {
+            let v: f32 = v.parse().unwrap_or(0.5);
+            let w = img.desc.width as usize;
+            for (i, c) in data.chunks_exact_mut(4).enumerate() {
+                c.copy_from_slice(&(v * (1.0 + (i % w) as f32 / w as f32) / 2.0).to_le_bytes());
             }
         }
         let st = self.d.buffer(data.len() as u64, vk::BufferUsageFlags::TRANSFER_SRC, true)?;
@@ -1902,33 +1888,23 @@ impl VulkanBackend {
         }
     }
 
-    /// Diagnostics: zeroes `[addr, addr + len)` of title memory on the GPU, ahead of everything
-    /// recorded after (`VKB_WATCH_ZERO`, at the start of a traced frame).
-    pub fn zero_range(&mut self, addr: u64, len: u64) {
-        let Some(loc) = self.tm.as_ref().and_then(|t| t.locate(addr)) else { return };
-        let n = len.min(loc.remaining) & !3;
-        let _ = self.d.one_shot(|cb| unsafe { self.vk.cmd_fill_buffer(cb, loc.buffer, loc.offset, n, 0) });
-    }
-
     /// After a lost device: frees what recording holds (ended and in-flight command buffers,
     /// setup work and its buffers); nothing runs on this device any more.
     pub fn release_after_loss(&mut self) {
-        unsafe {
-            // An open clamp prologue is in `ended` already.
-            self.clamp_pro = None;
-            let (dev, pool) = (&self.d.dev, self.d.pool);
-            self.vk.ledger.free_lost(dev, pool, &std::mem::take(&mut self.ended));
-            if let Some(cb) = self.cb.take() {
-                self.vk.ledger.free_lost(dev, pool, &[cb]);
-            }
-            self.vk.store.clear();
-            self.vk.pending.borrow_mut().clear();
-            if let Some(cb) = self.setup.take() {
-                self.vk.ledger.free_lost(dev, pool, &[cb]);
-            }
-            for (_, cbs) in std::mem::take(&mut self.inflight) {
-                self.vk.ledger.free_lost(dev, pool, &cbs);
-            }
+        // An open clamp prologue is in `ended` already.
+        self.clamp_pro = None;
+        let (dev, pool) = (&self.d.dev, self.d.pool);
+        self.vk.ledger.free_lost(dev, pool, &std::mem::take(&mut self.ended));
+        if let Some(cb) = self.cb.take() {
+            self.vk.ledger.free_lost(dev, pool, &[cb]);
+        }
+        self.vk.store.clear();
+        self.vk.pending.borrow_mut().clear();
+        if let Some(cb) = self.setup.take() {
+            self.vk.ledger.free_lost(dev, pool, &[cb]);
+        }
+        for (_, cbs) in std::mem::take(&mut self.inflight) {
+            self.vk.ledger.free_lost(dev, pool, &cbs);
         }
         for b in std::mem::take(&mut self.setup_temps) {
             self.d.free_buf(b);
@@ -2274,7 +2250,6 @@ impl VulkanBackend {
         let Some(w) = self.warm.as_mut() else { return };
         let mut todo = std::mem::take(&mut w.pending);
         let mut keep = vec![];
-        let mut started = 0;
         let began = crate::tick::Tick::now();
         for id in todo.drain(..) {
             if began.elapsed() > std::time::Duration::from_millis(4) {
@@ -2291,7 +2266,6 @@ impl VulkanBackend {
             }
             match self.build_pipeline_inner(id, false) {
                 Ok(()) => {
-                    started += 1;
                     self.warm_started.insert(id);
                     self.pf_count("warm: pipeline started early");
                 }
@@ -2559,12 +2533,11 @@ impl VulkanBackend {
             (mip, layer, layers) = viewdesc::target(t.depth, &d);
             // The view's format where it is the image's size class (MUTABLE_FORMAT images);
             // depth images keep their own (the D3D12 path's DSV formats map to the same).
-            if d[0] != 0 && !img.depth {
-                if let Some((f, bpp)) = fmt::dxgi(pc_format(d[0]), false) {
-                    if bpp == img.bpp {
-                        fmt = f;
-                    }
-                }
+            if d[0] != 0 && !img.depth
+                && let Some((f, bpp)) = fmt::dxgi(pc_format(d[0]), false)
+                && bpp == img.bpp
+            {
+                fmt = f;
             }
         }
         let mip = mip.min(img.mips.saturating_sub(1));
@@ -2737,6 +2710,10 @@ impl VulkanBackend {
         let lim = &self.d.limits;
         let mut ext = if merged { self.pass_open.as_ref().unwrap().2 } else { vk::Extent2D { width: lim.max_framebuffer_width, height: lim.max_framebuffer_height } };
         if !merged {
+            // The render area is the smallest extent of all targets, as vkd3d-proton (command.c:15282-15304: the
+            // device's largest framebuffer, then the min over every RTV and the DSV). D3D lets targets of different
+            // sizes be bound together; letting the last one decide made the area larger than a smaller view
+            // (VUID-VkRenderingInfo-pNext-06079/-06080, issue #37).
             for t in &self.rec.targets { if !self.touched.contains(&t.resource) { self.touched.push(t.resource); } }
             if let Some(d) = self.rec.depth_target && !self.touched.contains(&d.resource) { self.touched.push(d.resource); }
             let nt = self.rec.targets.len();
@@ -2749,7 +2726,7 @@ impl VulkanBackend {
                 }
                 match self.attach_view(&t) {
                     Ok((v, e, l)) => {
-                        ext = e;
+                        ext = vk::Extent2D { width: ext.width.min(e.width), height: ext.height.min(e.height) };
                         att_layers = att_layers.min(l);
                         colors[ncolors] = vk::RenderingAttachmentInfo::default().image_view(v).image_layout(vk::ImageLayout::GENERAL).load_op(vk::AttachmentLoadOp::LOAD).store_op(vk::AttachmentStoreOp::STORE);
                         ncolors += 1;
@@ -2760,7 +2737,7 @@ impl VulkanBackend {
             if let Some(t) = self.rec.depth_target {
                 match self.attach_view(&t) {
                     Ok((v, e, l)) => {
-                        ext = e;
+                        ext = vk::Extent2D { width: ext.width.min(e.width), height: ext.height.min(e.height) };
                         att_layers = att_layers.min(l);
                         depth_att = Some(vk::RenderingAttachmentInfo::default().image_view(v).image_layout(vk::ImageLayout::GENERAL).load_op(vk::AttachmentLoadOp::LOAD).store_op(vk::AttachmentStoreOp::STORE));
                     }
@@ -2777,58 +2754,58 @@ impl VulkanBackend {
         // Rect lists: each three vertices become a 4-vertex strip (the fourth corner computed
         // from the title's vertex buffer, or vertex id 3 for shaders without one).
         let mut rects: Option<(Vec<u64>, u64)> = None;
-        if self.rec.topology == 17 && !rect_gs {
-            if let DrawCall::Draw { vertex_count, start_vertex, .. } = call {
-                let (slots, floats) = (self.built[&id].vb_slots, self.built[&id].vb_floats);
-                let n = (vertex_count / 3).min(64);
-                if vertex_count / 3 > 64 {
-                    // Our expansion's cap, not the console's: the rectangles past 64 are not drawn (rule 32).
-                    self.fail("rect list over 64 rectangles (the rest not drawn)", || format!("vertex_count {vertex_count} start_vertex {start_vertex} pipeline {id:#x}"));
-                }
-                if slots.is_empty() {
-                    rects = Some((vec![], 0));
-                } else if slots.is_slot_zero_only() {
-                    let v = self.rec.vertex_views[0];
-                    let need = (u64::from(start_vertex) + 3 * u64::from(n)) * v.map_or(0, |v| u64::from(v.stride));
-                    // The compute pass reads the vertices by raw device address, unbounded: a run (or a view)
-                    // shorter than the vertices it reads is not expanded (counted by `span`, then the triangle-list
-                    // fallback below), since it would read another object's bytes (spans review #8).
-                    let located = v.and_then(|v| self.span(v.address, need, "rect vertices past their buffer object run").map(|l| (l, v)));
-                    if let Some((l, v)) = located.filter(|(l, v)| l.remaining >= need && need <= u64::from(v.size)) {
-                        let words = v.stride / 4;
-                        if words > 0 && words <= 64 && v.stride % 4 == 0 {
-                            let rb = self.rect_buf.as_ref().unwrap().addr;
-                            let mut offs = vec![];
-                            // A compute pass cannot run inside a render pass (merged passes stay open).
-                            self.end_pass(cb);
-                            // The bind cache does not know about this compute pipeline.
-                            self.bound.1[1] = vk::Pipeline::null();
-                            self.bound.2[1] = vk::PipelineLayout::null();
-                            unsafe {
-                                self.vk.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, self.rect.0);
-                                for r in 0..n {
-                                    let off = (self.rect_next % RECT_SLOTS) * RECT_SLOT;
-                                    self.rect_next += 1;
-                                    let src = l.device_address + (u64::from(start_vertex) + 3 * u64::from(r)) * u64::from(v.stride);
-                                    let mut pc = [0u8; 24];
-                                    pc[..8].copy_from_slice(&src.to_le_bytes());
-                                    pc[8..16].copy_from_slice(&(rb + off).to_le_bytes());
-                                    pc[16..20].copy_from_slice(&words.to_le_bytes());
-                                    pc[20..24].copy_from_slice(&floats.to_le_bytes());
-                                    self.vk.cmd_push_constants(cb, self.rect.1, vk::ShaderStageFlags::COMPUTE, 0, &pc);
-                                    self.vk.cmd_dispatch(cb, 1, 1, 1);
-                                    offs.push(off);
-                                }
-                                let b = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::SHADER_WRITE).dst_access_mask(vk::AccessFlags::VERTEX_ATTRIBUTE_READ);
-                                self.vk.cmd_pipeline_barrier(cb, vk::PipelineStageFlags::COMPUTE_SHADER, vk::PipelineStageFlags::VERTEX_INPUT, vk::DependencyFlags::empty(), &[b], &[], &[]);
+        if self.rec.topology == 17 && !rect_gs
+            && let DrawCall::Draw { vertex_count, start_vertex, .. } = call
+        {
+            let (slots, floats) = (self.built[&id].vb_slots, self.built[&id].vb_floats);
+            let n = (vertex_count / 3).min(64);
+            if vertex_count / 3 > 64 {
+                // Our expansion's cap, not the console's: the rectangles past 64 are not drawn (rule 32).
+                self.fail("rect list over 64 rectangles (the rest not drawn)", || format!("vertex_count {vertex_count} start_vertex {start_vertex} pipeline {id:#x}"));
+            }
+            if slots.is_empty() {
+                rects = Some((vec![], 0));
+            } else if slots.is_slot_zero_only() {
+                let v = self.rec.vertex_views[0];
+                let need = (u64::from(start_vertex) + 3 * u64::from(n)) * v.map_or(0, |v| u64::from(v.stride));
+                // The compute pass reads the vertices by raw device address, unbounded: a run (or a view)
+                // shorter than the vertices it reads is not expanded (counted by `span`, then the triangle-list
+                // fallback below), since it would read another object's bytes (spans review #8).
+                let located = v.and_then(|v| self.span(v.address, need, "rect vertices past their buffer object run").map(|l| (l, v)));
+                if let Some((l, v)) = located.filter(|(l, v)| l.remaining >= need && need <= u64::from(v.size)) {
+                    let words = v.stride / 4;
+                    if words > 0 && words <= 64 && v.stride % 4 == 0 {
+                        let rb = self.rect_buf.as_ref().unwrap().addr;
+                        let mut offs = vec![];
+                        // A compute pass cannot run inside a render pass (merged passes stay open).
+                        self.end_pass(cb);
+                        // The bind cache does not know about this compute pipeline.
+                        self.bound.1[1] = vk::Pipeline::null();
+                        self.bound.2[1] = vk::PipelineLayout::null();
+                        unsafe {
+                            self.vk.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, self.rect.0);
+                            for r in 0..n {
+                                let off = (self.rect_next % RECT_SLOTS) * RECT_SLOT;
+                                self.rect_next += 1;
+                                let src = l.device_address + (u64::from(start_vertex) + 3 * u64::from(r)) * u64::from(v.stride);
+                                let mut pc = [0u8; 24];
+                                pc[..8].copy_from_slice(&src.to_le_bytes());
+                                pc[8..16].copy_from_slice(&(rb + off).to_le_bytes());
+                                pc[16..20].copy_from_slice(&words.to_le_bytes());
+                                pc[20..24].copy_from_slice(&floats.to_le_bytes());
+                                self.vk.cmd_push_constants(cb, self.rect.1, vk::ShaderStageFlags::COMPUTE, 0, &pc);
+                                self.vk.cmd_dispatch(cb, 1, 1, 1);
+                                offs.push(off);
                             }
-                            rects = Some((offs, u64::from(v.stride)));
+                            let b = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::SHADER_WRITE).dst_access_mask(vk::AccessFlags::VERTEX_ATTRIBUTE_READ);
+                            self.vk.cmd_pipeline_barrier(cb, vk::PipelineStageFlags::COMPUTE_SHADER, vk::PipelineStageFlags::VERTEX_INPUT, vk::DependencyFlags::empty(), &[b], &[], &[]);
                         }
+                        rects = Some((offs, u64::from(v.stride)));
                     }
                 }
-                if rects.is_none() {
-                    self.fail("rect list drawn as a triangle list", || format!("pipeline {id:#x} slots {slots:?}"));
-                }
+            }
+            if rects.is_none() {
+                self.fail("rect list drawn as a triangle list", || format!("pipeline {id:#x} slots {slots:?}"));
             }
         }
         let topo = if rects.is_some() { vk::PrimitiveTopology::TRIANGLE_STRIP } else { topo };
@@ -2953,7 +2930,7 @@ impl VulkanBackend {
         self.sync_op(|| format!("draw pipeline {p:#x} targets {t}"));
         // Live: only in the trace frame's per-op mode, where the draw has run by now (`sync_op`).
         let ms_listed = |me: &Self| crate::envc!("VKB_MSDEBUG").is_ok_and(|v| v == "1" || { let d = me.pipeline_desc(p); v.split(',').any(|h| !h.is_empty() && d.contains(h)) });
-        if self.msdebug.is_some() && matches!(call_kind_mesh, true) && !self.lost && !(self.live && self.batch) && ms_listed(self) {
+        if self.msdebug.is_some() && call_kind_mesh && !self.lost && !(self.live && self.batch) && ms_listed(self) {
             self.msdebug_report(&format!("pipeline {p:#x}"));
         }
         if self.qstats && !self.lost {
@@ -3061,7 +3038,7 @@ impl VulkanBackend {
                             if !self.tm.as_ref().is_some_and(|t| t.is_committed(a, 16)) {
                                 continue;
                             }
-                            let w: Vec<u32> = (0..4).map(|i| unsafe { std::ptr::read_volatile((a as *const u32).add(i)) }).collect();
+                            let w: Vec<u32> = (0..4).map(|i| std::ptr::read_volatile((a as *const u32).add(i))).collect();
                             if self.mem_watch.get(&a) != Some(&w) {
                                 eprintln!("[mem change] {a:#x}: {:x?} -> {w:x?} after {label}", self.mem_watch.get(&a));
                                 self.mem_watch.insert(a, w);
@@ -3393,13 +3370,13 @@ impl Backend for VulkanBackend {
                         Ok(i) => {
                             self.images.insert(obj.id, i);
                             // Written by the GPU: what views placed at its address show (`alias_at`).
-                            if d.flags & 7 != 0 {
-                                if let Some(a) = r.address.or(obj.addresses.first().copied()).or_else(|| r.heap.and_then(|(h, off)| self.cfg.heap_addrs.get(&h).map(|b| b + off))) {
-                                    if a == 0 {
-                                        self.at_zero.2 += 1;
-                                    }
-                                    self.target_at(a, obj.id);
+                            if d.flags & 7 != 0
+                                && let Some(a) = r.address.or(obj.addresses.first().copied()).or_else(|| r.heap.and_then(|(h, off)| self.cfg.heap_addrs.get(&h).map(|b| b + off)))
+                            {
+                                if a == 0 {
+                                    self.at_zero.2 += 1;
                                 }
+                                self.target_at(a, obj.id);
                             }
                             if self.live {
                                 self.unnamed.insert(obj.id, (std::time::Instant::now(), self.frame_no));
@@ -3434,7 +3411,6 @@ impl Backend for VulkanBackend {
         // An image goes with its views (a new image may get the same handle), once the GPU is past
         // the last batch that may use them. Descriptors written earlier may still name the views,
         // but the title no longer reads a destroyed resource through them (as on D3D12).
-        // `VKB_KEEP_DESTROYED=1`: keep them all, as before.
         if let Some(img) = self.images.remove(&id) {
             let mut views = self.take_views(img.image);
             let indexed = self.attach_of.remove(&img.image);
@@ -3443,13 +3419,7 @@ impl Backend for VulkanBackend {
                 _ => self.attach_cache.keys().filter(|k| k.0.image == img.image).copied().collect(),
             };
             views.extend(akeys.iter().filter_map(|k| self.attach_cache.remove(k)));
-            static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            if *KEEP.get_or_init(|| crate::envc!("VKB_KEEP_DESTROYED").is_ok_and(|v| v == "1")) {
-                self.attach_views.extend(views);
-                self.graveyard.push(img);
-            } else {
-                self.retire_image(img, views, "image destroyed or superseded while descriptors show it");
-            }
+            self.retire_image(img, views, "image destroyed or superseded while descriptors show it");
         }
         if self.texw.watched(id) {
             self.texw.remove(id);
@@ -3535,10 +3505,10 @@ impl Backend for VulkanBackend {
         self.rec.set_root_table(stage, slot, handle);
     }
     fn set_root_view(&mut self, stage: Stage, slot: u32, address: u64) {
-        if let Some(c) = crate::envc!("VKB_COVER").ok().and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok()) {
-            if address <= c && c < address + (1 << 24) {
-                eprintln!("[cover] root view {stage:?}{slot} = {address:#x} (<=16MiB before {c:#x}) pipeline {:#x}", self.rec.cur_pipeline);
-            }
+        if let Some(c) = crate::envc!("VKB_COVER").ok().and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok())
+            && address <= c && c < address + (1 << 24)
+        {
+            eprintln!("[cover] root view {stage:?}{slot} = {address:#x} (<=16MiB before {c:#x}) pipeline {:#x}", self.rec.cur_pipeline);
         }
         self.rec.set_root_view(stage, slot, address);
     }
@@ -3919,7 +3889,7 @@ impl Backend for VulkanBackend {
                     .extent(vk::Extent3D { width: bw, height: bh, depth: bd.max(1) });
                 self.copy_image_region(cb, &s, &d, region);
             }
-            _ => self.fail("texture copy kind not supported", || String::new()),
+            _ => self.fail("texture copy kind not supported", String::new),
         }
         self.dirty = true;
         self.sync_op(|| format!("texture copy {:#x} <- {:#x}", dst.resource, src.resource));
@@ -3982,44 +3952,40 @@ impl Backend for VulkanBackend {
         // pass no barrier the sync epochs count); covers present too, the next frame's reads come
         // in new lists.
         self.exact.stale_all();
-        if self.snap.is_none() {
-            if let Some((a, n)) = crate::envc!("VKB_DIFFBUF").ok().and_then(|v| v.split_once(',').map(|(a, n)| (a.to_owned(), n.to_owned()))) {
-                if let (Ok(a), Ok(n)) = (u64::from_str_radix(a.trim_start_matches("0x"), 16), n.parse::<usize>()) {
-                    if self.tm.as_ref().is_some_and(|t| t.is_committed(a, n as u64)) {
-                        let mut v = vec![0u8; n];
-                        for i in 0..n / 4096 {
-                            unsafe { std::ptr::copy_nonoverlapping((a as usize + i * 4096) as *const u8, v.as_mut_ptr().add(i * 4096), 4096) };
-                        }
-                        self.snap = Some((a, v));
-                    }
-                }
+        if self.snap.is_none()
+            && let Some((a, n)) = crate::envc!("VKB_DIFFBUF").ok().and_then(|v| v.split_once(',').map(|(a, n)| (a.to_owned(), n.to_owned())))
+            && let (Ok(a), Ok(n)) = (u64::from_str_radix(a.trim_start_matches("0x"), 16), n.parse::<usize>())
+            && self.tm.as_ref().is_some_and(|t| t.is_committed(a, n as u64))
+        {
+            let mut v = vec![0u8; n];
+            for i in 0..n / 4096 {
+                unsafe { std::ptr::copy_nonoverlapping((a as usize + i * 4096) as *const u8, v.as_mut_ptr().add(i * 4096), 4096) };
             }
+            self.snap = Some((a, v));
         }
         // The issues per list are for vk-replay's report (`status`); live never reads them, and the
         // copy of every issue name per list was ~200 map copies a present (coordinator, perf-9).
         let issues = if self.live { BTreeMap::new() } else { self.issues.iter().map(|(k, v)| (k.clone(), v.n)).collect() };
         self.list_start = (self.dispatches, self.draws, self.indirects, issues);
-        unsafe {
-            // Taped for the recording threads in live batches (tape.rs); per-op mode submits real ones itself.
-            self.vk.list_taping.set(self.vk.taping(self.live && self.batch && !self.qstats && self.submitter.is_some()));
-            let cb = self.vk.new_cb();
-            self.bound.0 = vk::CommandBuffer::null();
-            self.cb = Some(cb);
-            self.ts(cb);
-            self.cb_gen += 1;
-            if self.marks_on && self.marks.len() < MK_CAP as usize {
-                self.prof_tags.list_start(list);
-            }
-            self.mark(cb, "other (list start, non-op commands)");
-            if self.direct {
-                // A list start is a barrier point (its first epoch's prologue in staged mode). Its
-                // barrier is a full one, not narrowed to what the previous list recorded since its last
-                // barrier: a list's commands then depend on nothing another list's recording left
-                // behind, which recording lists on several threads needs (perf-spikes.md hand-off 10,
-                // cut 1). GPU cost: at most one wider barrier per list (~200 a present), measured there.
-                self.since = (vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::MEMORY_WRITE | vk::AccessFlags2::MEMORY_READ);
-                self.inline_epoch(cb);
-            }
+        // Taped for the recording threads in live batches (tape.rs); per-op mode submits real ones itself.
+        self.vk.list_taping.set(self.vk.taping(self.live && self.batch && !self.qstats && self.submitter.is_some()));
+        let cb = self.vk.new_cb();
+        self.bound.0 = vk::CommandBuffer::null();
+        self.cb = Some(cb);
+        self.ts(cb);
+        self.cb_gen += 1;
+        if self.marks_on && self.marks.len() < MK_CAP as usize {
+            self.prof_tags.list_start(list);
+        }
+        self.mark(cb, "other (list start, non-op commands)");
+        if self.direct {
+            // A list start is a barrier point (its first epoch's prologue in staged mode). Its
+            // barrier is a full one, not narrowed to what the previous list recorded since its last
+            // barrier: a list's commands then depend on nothing another list's recording left
+            // behind, which recording lists on several threads needs (perf-spikes.md hand-off 10,
+            // cut 1). GPU cost: at most one wider barrier per list (~200 a present), measured there.
+            self.since = (vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::MEMORY_WRITE | vk::AccessFlags2::MEMORY_READ);
+            self.inline_epoch(cb);
         }
     }
     fn end_list(&mut self, _list: Id) {
@@ -4149,7 +4115,14 @@ impl Drop for VulkanBackend {
         // The helper writes the descriptor buffers freed below.
         self.aside_join();
         unsafe {
-            let _ = self.d.dev.device_wait_idle();
+            // Our queue, not the whole device: umem's bind thread owns the sparse queue and
+            // vkDeviceWaitIdle would race it (issue #38). umem's own drop waits for its binds
+            // before it frees the memory they name.
+            // The queue is the submission thread's too: under its lock, as `dev.rs` waits (external sync).
+            {
+                let _q = crate::dev::queue_lock();
+                let _ = self.d.dev.queue_wait_idle(self.d.queue);
+            }
             self.vk.shutdown();
             for (_, p) in self.built.drain() {
                 self.d.dev.destroy_pipeline(p.pipeline, None);
@@ -4178,19 +4151,11 @@ impl Drop for VulkanBackend {
                     self.d.dev.free_memory(i.mem, None);
                 }
             }
-            for i in self.graveyard.drain(..) {
-                self.d.dev.destroy_image(i.image, None);
-                self.d.dev.free_memory(i.mem, None);
-            }
             self.views_of.clear();
             for (_, v) in self.views.drain() {
                 self.d.dev.destroy_image_view(v, None);
             }
             for (_, i) in self.images.drain() {
-                self.d.dev.destroy_image(i.image, None);
-                self.d.dev.free_memory(i.mem, None);
-            }
-            for (_, (i, _)) in self.nulls.drain() {
                 self.d.dev.destroy_image(i.image, None);
                 self.d.dev.free_memory(i.mem, None);
             }
@@ -4333,7 +4298,7 @@ fn half_to_f32(h: u16) -> f32 {
 /// The bytes of a `watch_view_address` view: a constant view's size, a placed buffer's size (resource word 4).
 fn watch_view_len(d: &str) -> Option<u64> {
     if let Some(rest) = d.strip_prefix("Constant { address: ") {
-        return rest.split("size: ").nth(1)?.trim_end_matches(|c| c == '}' || c == ' ').parse().ok();
+        return rest.split("size: ").nth(1)?.trim_end_matches(['}', ' ']).parse().ok();
     }
     let res = d.split("resource: [").nth(1)?;
     res.split(", ").nth(4)?.parse().ok()
@@ -4347,7 +4312,7 @@ fn watch_view_address(d: &str) -> Option<u64> {
     }
     let rest = d.strip_prefix("Placed { unordered: ")?;
     let desc = rest.split("desc: [").nth(1)?;
-    let w: Vec<u64> = desc.trim_end_matches(|c| c == ']' || c == '}' || c == ' ').split(", ").filter_map(|x| x.parse().ok()).collect();
+    let w: Vec<u64> = desc.trim_end_matches([']', '}', ' ']).split(", ").filter_map(|x| x.parse().ok()).collect();
     let res = rest.split("resource: [").nth(1)?;
     let dim: u64 = res.split(", ").next()?.parse().ok()?;
     (dim == 1 && w.len() > 11).then(|| w[10] | w[11] << 32 & 0xff_0000_0000)

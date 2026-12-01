@@ -115,7 +115,11 @@ impl Live {
             if self.trace.is_some() && self.slot_cache.holds(r.addr, r.words) {
                 continue;
             }
-            // Only resolved slots are cached: a slot that did not resolve is tried again.
+            // Cached: slots that resolved, and slots whose words are no view at all (`NotAView`: the tag alone
+            // says so, whatever the view table holds, and the write is the same null each time; ~11.5k index slots a
+            // present were resolved and nulled again, prison30.md). A slot whose answer depends on the table (stale
+            // generation, past the table, bad shape) is tried again. The backend's own writes to a slot uncache it
+            // (`forget_slots`), as for views.
             if let Resolved::View(v) = &sv.resolved {
                 self.slot_cache.insert(r.addr, r.words);
                 for res in v.resources() {
@@ -123,6 +127,9 @@ impl Live {
                         self.obj(res, seq);
                     }
                 }
+            } else if matches!(sv.resolved, Resolved::NotAView(_)) {
+                (self.ev_counts[7], self.ev_counts[8]) = (self.ev_counts[7] + 1, self.ev_counts[8] + u64::from(self.be.index_slots));
+                self.slot_cache.insert(r.addr, r.words);
             } else {
                 (self.ev_counts[7], self.ev_counts[8]) = (self.ev_counts[7] + 1, self.ev_counts[8] + u64::from(self.be.index_slots));
                 self.slot_cache.remove(r.addr);

@@ -27,3 +27,6 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Syste
 [dev-dependencies]
 # Only for the check that the t255 layout matches the translator (tests::slot_tables_match_the_translator).
 victory-shader = { path = "../../crates/victory-shader" }
+
+[lints]
+workspace = true
