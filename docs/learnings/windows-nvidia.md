@@ -466,3 +466,10 @@ disabled itself here (internal error) and then crashed; it is no help with descr
   title's address (`MapViewOfFile3`), so on Windows all title memory, the 2.3 GB umem counts as VRAM included,
   runs at PCIe speed for the GPU: the 116 ms gather and the ~1 fps. Exported VRAM *without* CPU access (type 1)
   keeps its speed.
+  `OPAQUE_WIN32_KMT` is as slow (21-24 GB/s): any export does it. The driver offers no `VK_EXT_map_memory_placed`
+  (vulkaninfo), so there is no fast memory at a fixed CPU address. Scattered shader stores into host RAM are far
+  slower than copies (0.7 GB/s against 134 GB/s in VRAM, D3D12 on a 4090, fork-compare.md), which is what the
+  IrradianceCache gather does. The planned way out is upstream's own design (memory-placement.md "Refinement":
+  GPU-only pages in VRAM, GTT master + VRAM replica, migration on first CPU touch; built in issue #17's fork,
+  +16-21 %): here the sparse window can point a page at an unexported VRAM replica while the CPU keeps the
+  exported chunk at the title address. Pool pages only ever shown through GPU views: 2,365 MB (run 005205).

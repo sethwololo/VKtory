@@ -85,6 +85,18 @@ pub(crate) fn probe_gpu_bw(g: &Gpu) -> R<()> {
                 g.dev.destroy_buffer(pb, None);
                 g.dev.free_memory(pm, None);
             }
+            // The other Win32 handle type: whether the slowdown belongs to the export as such.
+            let kmt = vk::ExternalMemoryHandleTypeFlags::OPAQUE_WIN32_KMT;
+            let mut kx = vk::ExportMemoryAllocateInfo::default().handle_types(kmt);
+            if let Ok(km) = g.dev.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(LEN).memory_type_index(t).push_next(&mut kx), None) {
+                let mut kb = vk::ExternalMemoryBufferCreateInfo::default().handle_types(kmt);
+                let b = vkr("buffer", g.dev.create_buffer(&vk::BufferCreateInfo::default().size(LEN).usage(usage).push_next(&mut kb), None))?;
+                vkr("bind", g.dev.bind_buffer_memory(b, km, 0))?;
+                let (r, w) = (timed(g, pool, period, copy(b, 0, scratch, 0))?, timed(g, pool, period, copy(scratch, 0, b, 0))?);
+                println!("gpu-bw: type {t} {name}, exported OPAQUE_WIN32_KMT: read {:6.1} GB/s write {:6.1} GB/s", gbs(r), gbs(w));
+                g.dev.destroy_buffer(b, None);
+                g.dev.free_memory(km, None);
+            }
             let own_read = timed(g, pool, period, copy(own, 0, scratch, 0))?;
             let own_write = timed(g, pool, period, copy(scratch, 0, own, 0))?;
             let sparse = g.bind_sparse(win, &[vk::SparseMemoryBind { resource_offset: AT, size: LEN, memory: m, memory_offset: 0, flags: vk::SparseMemoryBindFlags::empty() }]);
