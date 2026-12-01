@@ -411,6 +411,9 @@ pub struct Memory {
     sparse_queue: vk::Queue,
     /// The copies of bind flushes (`replica`; None: no replicas).
     copier: Mutex<Option<replica::Copier>>,
+    /// Held for reading by a submission from its `bind_wait` to its `vkQueueSubmit`, for writing while a replica flush
+    /// is prepared and sent: no submission falls between a replica's copy and its rebinds (`replica`).
+    gate: std::sync::RwLock<()>,
     /// Binds ordered against the reader's GPU work (`binds`).
     order: binds::Order,
     device_bias: std::sync::atomic::AtomicU64,
@@ -703,7 +706,7 @@ impl Memory {
             // Replicas: device-local memory without CPU access (an unexported allocation, `replica`).
             let replica_ty = find(F::DEVICE_LOCAL, F::HOST_VISIBLE);
             let m = Memory {
-                cfg, _entry: entry, instance, pdev, device, exporter, queue_family: qf, has_budget, capture_replay, present_wait, sparse_queue, copier: Mutex::new(copier), order, device_bias: 0.into(),
+                cfg, _entry: entry, instance, pdev, device, exporter, queue_family: qf, has_budget, capture_replay, present_wait, sparse_queue, copier: Mutex::new(copier), gate: Default::default(), order, device_bias: 0.into(),
                 types, heaps, max_bo, lookup: Lookup::new(), state: Mutex::new(State::new()), idle: Condvar::new(),
                 held: Default::default(), used: Default::default(),
             };
@@ -1000,6 +1003,7 @@ impl Memory {
 
     unsafe fn free_piece(&self, st: &mut State, id: u32, off: u64, len: u64) {
         self.unbind_stale(st, id, off, off + len);
+        Self::replicas_freed(st, id, off, len);
         let c = st.chunks.get_mut(&id).unwrap();
         c.free.free(off, len);
         let empty = c.free.free_bytes() == c.size;
@@ -1079,10 +1083,8 @@ impl Memory {
         }
         crate::timeline::mapped(start as u64, len);
         if bind {
-            let c = &st.chunks[&chunk];
-            let mem = c.memory;
             let _q = crate::span!("book queue_bind");
-            self.queue_bind(st, start, len, mem, chunk_off)?;
+            self.bind_mapping(st, start, len, chunk, chunk_off)?;
         }
         st.maps.insert(start, Mapping { len, block, recs, chunk, chunk_off, run, cpu });
         st.stats.maps_entered += 1;

@@ -26,6 +26,10 @@ impl VulkanBackend {
         // form read null with the slot).
         let at = base + off;
         let kind = if srv { 0 } else { 1 };
+        // Memory the GPU may write: a candidate for a VRAM replica (umem replica.rs; TASKS 6a).
+        if let Some(m) = crate::selfread::UMEM.get().filter(|_| !srv && len != 0) {
+            m.replica_propose(at as usize, len);
+        }
         if typed && !at.is_multiple_of(self.texel_align()) && at.is_multiple_of(self.view_align(false)) {
             // A texel form off its alignment gets an exact copy, only where the view itself is
             // located: found now, not aside.

@@ -114,9 +114,10 @@ pub fn count_page_ops(which: usize, n: u64) {
 #[cfg(windows)]
 pub use sections::{title_memory_section, title_memory_section_gone, title_memory_view};
 #[cfg(windows)]
+pub use pageprot::{kernel_will_write, kernel_writing, title_memory_unmapping};
+#[cfg(windows)]
 pub use watch::{
-    kernel_writing, lock_waits, title_memory_allocated, title_memory_freed, title_memory_reading, title_memory_remapped,
-    title_memory_remapping, title_memory_splitting, title_memory_unmapping, title_memory_written,
+    lock_waits, title_memory_allocated, title_memory_freed, title_memory_reading, title_memory_remapped,
+    title_memory_remapping, title_memory_splitting, title_memory_written,
     title_gpu_only_mapped, title_placeholder_reserved, title_umem_mapped,
-    writing as kernel_will_write,
 };

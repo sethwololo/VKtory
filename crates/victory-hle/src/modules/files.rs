@@ -559,6 +559,7 @@ pub extern "system" fn ReadFile(
     if done == 0 && error == windows_sys::Win32::Foundation::ERROR_IO_PENDING {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| tracing::info!(len, "ReadFile: a read of the title's goes on after the call"));
+        victory_gpu::pageprot::pin(buffer as usize, len as usize);
     }
     if done == 0 && error == windows_sys::Win32::Foundation::ERROR_NOACCESS {
         static FAILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

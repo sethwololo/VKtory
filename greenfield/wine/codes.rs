@@ -104,8 +104,21 @@ pub const OP_LIVE_HOTKEY: u32 = 30;
 /// the title's previous Present, a2 = the title thread's CPU us in that time, a3 = heap-sync us (all
 /// threads), a4 = DirectStorage requests, a5 = DirectStorage KiB. ret 0; never waits.
 pub const OP_LIVE_FRAME: u32 = 31;
+/// VRAM replicas (umem replica.rs, vkback-unix only), driven by the PE side, which owns the CPU protection
+/// (victory-gpu pageprot.rs). Take: a0 = pointer to u64[a1], a2 = most pages; per candidate its page, its view count n,
+/// then n views (title address | 1 if CPU-mapped). ret = words written.
+pub const OP_REPLICA_TAKE: u32 = 32;
+/// Commit: a0 = pointer to u64[a1] accepted pages (their CPU views have no access now; the other taken pages are
+/// dropped), a2 = pointer to u64[a1] for the pages not promoted. ret = pages not promoted.
+pub const OP_REPLICA_COMMIT: u32 = 33;
+/// Return (a CPU touch): a0 = the address touched, a1 = pointer to u64[a2] for the CPU views of its backing page
+/// (their access comes back). ret = views written (0: no replica there any more).
+pub const OP_REPLICA_RETURN: u32 = 34;
+/// a0 = address, a1 = length, a2 = pointer to u64[a3]: the 64 KiB pages there whose backing page has a replica (a new
+/// view: its CPU access goes). ret = pages written.
+pub const OP_REPLICA_PAGES: u32 = 35;
 /// Entries of vkback-unix's call table (every call above).
-pub const LIVE_OP_COUNT: usize = OP_LIVE_FRAME as usize + 1;
+pub const LIVE_OP_COUNT: usize = OP_REPLICA_PAGES as usize + 1;
 /// Entries of umem-unix's call table: OP_HELLO..=OP_LAST_ERROR; the OP_LIVE_* calls are vkback-unix's
 /// only. Both counts derive from the last call of their table, and each table's array type
 /// (`[Entry; N]`) makes a missing or extra entry a build error. (OP_COUNT 27 was hand-kept,

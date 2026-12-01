@@ -274,8 +274,8 @@ fn committed_whole() -> MutexGuard<'static, BTreeMap<usize, usize>> {
 /// each, with how much so far. (For placing it: memory the CPU reaches
 /// uncached or write-combined is memory it does not read.)
 fn note_protection(protect: u32, kind: u32, flags: u64, at: usize, size: usize) {
-    type Seen = std::collections::HashMap<(u32, u32, u64), (u64, usize)>;
-    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    victory_gpu::pageprot::title_protection(at, size, protect);
+    static SEEN: std::sync::Mutex<Option<std::collections::HashMap<(u32, u32, u64), (u64, usize)>>> = std::sync::Mutex::new(None);
     let (n, bytes) = {
         let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
         let e = seen.get_or_insert_with(Default::default).entry((protect, kind, flags)).or_default();

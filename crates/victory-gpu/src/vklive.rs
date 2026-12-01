@@ -388,6 +388,63 @@ fn written_first(c: &Client, b: &mut Vec<u8>, take_written: bool) {
     b.splice(0..0, head);
 }
 
+/// One unix call with arguments `a`; its answer (negative: the call failed).
+fn op(c: &Client, code: u32, a: [u64; 6]) -> i64 {
+    let mut call = Call { a, ..Default::default() };
+    // SAFETY: as in `send`; the caller's buffers named in `a` outlive the call.
+    let st = unsafe { crate::unixgate::dispatch(c.dispatch, c.funcs, code, (&raw mut call).cast()) };
+    if st != 0 { -1 } else { call.ret }
+}
+
+/// VRAM replicas (docs/TASKS.md 6a; umem replica.rs, crate::pageprot): at each queue call, up to 64 pages vkback saw
+/// bound for GPU writes get a replica. The PE side owns the CPU protection, so it drives: umem names the candidates
+/// and every view of each; the ones with a view in coherent memory or pinned by a kernel read are dropped; the CPU
+/// views of the rest lose their access; then umem copies and rebinds (a page whose views changed meanwhile, or past the
+/// budget, is handed back and its views get their access back). A CPU touch brings a page back (pageprot `on_fault`).
+fn replica_step(c: &'static Client) {
+    static RETURNER: std::sync::Once = std::sync::Once::new();
+    RETURNER.call_once(|| {
+        crate::pageprot::set_returner(Box::new(move |at| {
+            let mut views = vec![0u64; 256];
+            let n = op(c, codes::OP_REPLICA_RETURN, [at as u64, views.as_mut_ptr() as u64, views.len() as u64, 0, 0, 0]);
+            views.truncate(n.max(0) as usize);
+            views.into_iter().map(|v| v as usize).collect()
+        }));
+    });
+    let mut w = vec![0u64; 8192];
+    let n = op(c, codes::OP_REPLICA_TAKE, [w.as_mut_ptr() as u64, w.len() as u64, 64, 0, 0, 0]);
+    if n <= 0 {
+        return;
+    }
+    let (mut accepted, mut cpu_of) = (vec![], std::collections::HashMap::new());
+    let mut i = 0;
+    while i + 2 <= n as usize {
+        let (page, k) = (w[i] as usize, w[i + 1] as usize);
+        let views: Vec<(usize, bool)> = w[i + 2..i + 2 + k].iter().map(|&v| ((v & !1) as usize, v & 1 != 0)).collect();
+        i += 2 + k;
+        if !views.iter().all(|&(v, _)| crate::pageprot::may_replicate(v)) {
+            continue;
+        }
+        let cpu: Vec<usize> = views.iter().filter(|v| v.1).map(|v| v.0).collect();
+        let done: Vec<usize> = cpu.iter().copied().take_while(|&v| crate::pageprot::replica_on(v / crate::pageprot::BLOCK)).collect();
+        if done.len() < cpu.len() {
+            for v in done {
+                crate::pageprot::replica_off(v / crate::pageprot::BLOCK);
+            }
+            continue;
+        }
+        accepted.push(page as u64);
+        cpu_of.insert(page as u64, cpu);
+    }
+    let mut failed = vec![0u64; accepted.len()];
+    let m = op(c, codes::OP_REPLICA_COMMIT, [accepted.as_ptr() as u64, accepted.len() as u64, failed.as_mut_ptr() as u64, 0, 0, 0]);
+    for p in &failed[..m.max(0) as usize] {
+        for &v in cpu_of.get(p).map_or(&[][..], |v| v.as_slice()) {
+            crate::pageprot::replica_off(v / crate::pageprot::BLOCK);
+        }
+    }
+}
+
 /// Page mappings in queue order (`crate::maporder`): registers remap `seq` with its destination
 /// ranges (`what`: codes `REMAP_*`). Whether the unix side took it as deferred (false: map now).
 pub(crate) fn remap(seq: u64, ranges: &[(u64, u64)], what: u64) -> bool {
@@ -447,6 +504,9 @@ fn send(b: &mut Vec<u8>, queue: bool) {
     // `VICTORY_LIVE_REGUARD_AT_SUBMIT` was removed in the merge (rule 28; faults opening a block 227k -> 197k
     // per 45 s of stream-in, kept under rule 26, title-waits.md).
     written_first(c, b, queue);
+    if queue {
+        replica_step(c);
+    }
     let mut call = Call::default();
     call.a[0] = b.as_ptr() as u64;
     call.a[1] = b.len() as u64;

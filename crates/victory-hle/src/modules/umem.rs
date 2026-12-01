@@ -606,6 +606,14 @@ fn pool_view(offset: u64, len: usize, at: usize, own: bool, gpu_only: bool) -> b
     let want = if class & super::viewspace::WRITE_COMBINED != 0 { 1 } else { 0 };
     let flags = u64::from(own) | if gpu_only { codes::POOL_VIEW_GPU_ONLY } else { 0 };
     let r = call(c, OP_POOL_VIEW, &[p.id, offset, len as u64, at as u64, want, flags]);
+    if r.ret == 0 && !gpu_only && victory_gpu::pageprot::any() {
+        // A new CPU view of pages with a VRAM replica: no CPU access there (victory-gpu pageprot.rs).
+        let mut pages = vec![0u64; len.div_ceil(64 << 10)];
+        let n = call(c, codes::OP_REPLICA_PAGES, &[at as u64, len as u64, pages.as_mut_ptr() as u64, pages.len() as u64]).ret.max(0);
+        for &a in &pages[..n as usize] {
+            victory_gpu::pageprot::replica_on(a as usize / victory_gpu::pageprot::BLOCK);
+        }
+    }
     if r.ret == 0 && class & (super::viewspace::CPU_CACHED | super::viewspace::BOTH_CACHED) != 0 {
         // A cached CPU view over a chunk in VRAM or write-combined GTT: the title's CPU reads there are
         // 0.02-0.16 GB/s. Counted and logged in the summary (rule 5).

@@ -350,6 +350,7 @@ pub static __wine_unix_call_funcs: [Entry; LIVE_OP_COUNT] = [
     hello, create_bo, map_fd, close_fd, init, commit, commit_attr, view, unview, decommit, protect,
     pool_create, pool_view, pool_release, pool_destroy, pool_kind, locate, stats,
     budget, gpu_copy, gpu_fill, last_error, live_events, live_stats, live_done, live_guards, cpu_read_slow, live_window, live_remap, live_remaps, live_hotkey, live_frame,
+    replica_take, replica_commit, replica_return, replica_pages,
 ];
 
 // ---- vkback live --------------------------------------------------------------------------
@@ -671,6 +672,62 @@ extern "C" fn live_window(args: *mut c_void) -> i32 {
 extern "C" fn cpu_read_slow(args: *mut c_void) -> i32 {
     entry(args, |c, m| {
         m.kinds_in(c.a[0] as usize, c.a[1]).iter().any(|k| matches!(k, Kind::Vram | Kind::GttWriteCombined)) as i64
+    })
+}
+
+// ---- VRAM replicas (umem replica.rs; the PE side drives them, victory-gpu vklive.rs / pageprot.rs) ----
+
+/// Writes `v` to the caller's u64 array `at` of `cap` words; how many were written.
+fn put(at: u64, cap: u64, v: &[u64]) -> i64 {
+    let n = v.len().min(cap as usize);
+    // SAFETY: the caller's array of `cap` u64.
+    unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), at as *mut u64, n) };
+    n as i64
+}
+
+/// The caller's u64 array `at` of `n` words.
+fn got(at: u64, n: u64) -> Vec<u64> {
+    if n == 0 {
+        return vec![];
+    }
+    // SAFETY: the caller's array of `n` u64.
+    unsafe { std::slice::from_raw_parts(at as *const u64, n as usize) }.to_vec()
+}
+
+extern "C" fn replica_take(args: *mut c_void) -> i32 {
+    entry(args, |c, m| {
+        let mut words = vec![];
+        for cand in m.replica_take(c.a[2] as usize) {
+            if words.len() + 2 + cand.views.len() > c.a[1] as usize {
+                break;
+            }
+            words.push(cand.page as u64);
+            words.push(cand.views.len() as u64);
+            words.extend(cand.views.iter().map(|&(a, cpu)| a as u64 | u64::from(cpu)));
+        }
+        put(c.a[0], c.a[1], &words)
+    })
+}
+
+extern "C" fn replica_commit(args: *mut c_void) -> i32 {
+    entry(args, |c, m| {
+        let pages: Vec<usize> = got(c.a[0], c.a[1]).into_iter().map(|a| a as usize).collect();
+        let failed: Vec<u64> = m.replica_commit(&pages).into_iter().map(|a| a as u64).collect();
+        put(c.a[2], c.a[1], &failed)
+    })
+}
+
+extern "C" fn replica_return(args: *mut c_void) -> i32 {
+    entry(args, |c, m| {
+        let views: Vec<u64> = m.replica_return(c.a[0] as usize).into_iter().map(|a| a as u64).collect();
+        put(c.a[1], c.a[2], &views)
+    })
+}
+
+extern "C" fn replica_pages(args: *mut c_void) -> i32 {
+    entry(args, |c, m| {
+        let pages: Vec<u64> = m.replicated_in(c.a[0] as usize, c.a[1]).into_iter().map(|a| a as u64).collect();
+        put(c.a[2], c.a[3], &pages)
     })
 }
 

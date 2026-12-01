@@ -345,6 +345,8 @@ impl Memory {
     /// (`reader_submitted`) once the call returned. The single path for every submission that
     /// touches title memory; the caller holds its queue's lock.
     pub fn queue_submit(&self, queue: vk::Queue, cbs: &[vk::CommandBuffer], signal: Option<(vk::Semaphore, u64)>, fence: vk::Fence) -> ash::prelude::VkResult<()> {
+        // Through its vkQueueSubmit: a replica flush comes wholly before (its copy waits for this work) or after.
+        let _gate = self.gate.read().unwrap_or_else(|e| e.into_inner());
         let w = self.bind_wait();
         let (ws, wv) = match w { Some((s, v)) => (vec![s], vec![v]), None => (vec![], vec![]) };
         let st = vec![vk::PipelineStageFlags::ALL_COMMANDS; ws.len()];
@@ -416,6 +418,9 @@ impl Memory {
 
     /// Prepares a flush of the queued binds (`prepare`); `send` hands it to the sparse queue.
     pub(crate) fn flush_binds(&self, st: &mut State) { self.prepare(st, false) }
+
+    /// The number of the last flush prepared (its copies signal the copier's timeline with it, `replica`).
+    pub(crate) fn last_flush(&self) -> u64 { self.order().taken.load(Ordering::Acquire) }
 
     /// Prepares the flush of the queued binds under the state lock: numbered after every earlier
     /// flush, waiting for the one before it and for the reader's work submitted so far, into

@@ -139,6 +139,10 @@ fn read_self_inner(addr: u64, out: &mut [u8]) -> bool {
     if UMEM.get().is_some_and(|m| !m.cpu_read_ok(addr as usize, out.len() as u64, "vkback live read_self")) {
         return false;
     }
+    // Pages with a VRAM replica: their bytes as the GPU left them, not the master's (umem replica.rs).
+    if UMEM.get().is_some_and(|m| m.read_synced(addr as usize, out)) {
+        return true;
+    }
     if crate::os::read_own(addr, out) {
         return true;
     }
@@ -152,7 +156,8 @@ fn read_self_inner(addr: u64, out: &mut [u8]) -> bool {
 /// copy (EFAULT, never a signal) and, unlike `process_vm_readv`, works on umem's PFN mappings. For
 /// small reads only: from VRAM it is slow per byte, which does not matter for 8.
 pub fn peek_small(addr: u64, out: &mut [u8]) -> bool {
-    measured(&PEEK_SMALL, || peek_small_inner(addr, out) || peek_backing(addr, out))
+    // Pages with a VRAM replica first: their bytes as the GPU left them (umem replica.rs).
+    measured(&PEEK_SMALL, || UMEM.get().is_some_and(|m| m.read_synced(addr as usize, out)) || peek_small_inner(addr, out) || peek_backing(addr, out))
 }
 
 /// Reads through umem's backing ([`peek_small`] after the plain read failed): a GPU-only view (umem

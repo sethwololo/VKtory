@@ -463,3 +463,45 @@ fn pool_view_across_three_chunks() {
         h.mem.destroy_pool(pool).unwrap();
     }
 }
+
+/// VRAM replicas (umem replica.rs): a page proposed, taken and committed is written by the GPU in its replica (the
+/// master keeps its bytes); a synced read sees the GPU's bytes and the page stays a replica; the return brings them
+/// into the master and binds the master again; the page beside it is untouched throughout.
+#[test]
+fn replica_promote_gpu_write_synced_read_return() {
+    let h = harness(small_cfg());
+    if h.mem.replica_line().is_none() {
+        println!("  replicas off (UMEM_REPLICA_MB=0 or no device-local type without CPU access): skipped");
+        return;
+    }
+    const P: usize = 64 << 10;
+    let w = window(4 * MIB);
+    let b = h.mem.commit(Kind::GttCached, w, MIB).unwrap();
+    unsafe {
+        wr(w, 1);
+        wr(w + P, 2);
+    }
+    h.mem.replica_propose(w, P as u64);
+    let c = h.mem.replica_take(8);
+    assert_eq!(c.len(), 1);
+    assert_eq!((c[0].page, c[0].views.clone()), (w, vec![(w, true)]));
+    assert!(h.mem.replica_commit(&[w]).is_empty(), "promoted");
+    assert_eq!(h.mem.replicated_in(w, 2 * P as u64), vec![w]);
+    h.fill(w, P as u64, 0xABCD_0123);
+    unsafe { assert_eq!(rd(w), 1, "the GPU wrote the replica, not the master") };
+    let mut out = [0u8; 4];
+    assert!(h.mem.read_synced(w, &mut out));
+    assert_eq!(u32::from_le_bytes(out), 0xABCD_0123, "a synced read sees the GPU's bytes");
+    assert_eq!(h.mem.replicated_in(w, P as u64), vec![w], "still a replica");
+    assert_eq!(h.mem.replica_return(w), vec![w]);
+    assert!(h.mem.replicated_in(w, P as u64).is_empty());
+    unsafe { assert_eq!(rd(w + 4), 0xABCD_0123, "the return brought the GPU's bytes into the master") };
+    h.fill(w + 16, 4, 0x77);
+    unsafe {
+        assert_eq!(rd(w + 16), 0x77, "the GPU writes the master again");
+        assert_eq!(rd(w + P), 2, "the page beside untouched");
+    }
+    h.mem.replica_propose(w, P as u64);
+    assert!(h.mem.replica_take(8).is_empty(), "proposed once; a returned page is not taken again");
+    h.mem.decommit(&b).unwrap();
+}
