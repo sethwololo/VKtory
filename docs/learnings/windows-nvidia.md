@@ -405,3 +405,13 @@ disabled itself here (internal error) and then crashed; it is no help with descr
   run 002144). The dump's "Shader mapping" is empty; the faulting instruction needs the shaders' binaries and
   debug info, which the Aftermath Monitor (`nv-aftermath-monitor.exe`, settings need administrator rights)
   or the Aftermath SDK (bundled with Nsight Graphics) record.
+- **Named with the Aftermath Monitor (shader debug info, 2026-12-01):** decoding a dump with `-D <DebugInfo>
+  -B <folder of the store's mesh SPIR-V>` fills "Shader mapping"; bisecting the folder names the store shader.
+  - runs 002144 and 002926: mesh `56a84ca73fca9a9c8886930c28db35ff` @ 0xf560 (the same instruction both times).
+  - run 003706, with that shader skipped (`VKB_SKIP_FILE`): the loss moves to mesh
+    `adb3ace598f95ee286d81409830060b9` @ 0x2540 (also the `mesh_01` of run 000107).
+  So several mesh programs fail the same way. Both mappings land on the same construct, the console's legacy
+  multiply (`FMul` with zero tests); a multiply does not fail, so the error is reported late, at the first use
+  of a loaded value (operands come from BindlessCBV, SSBO and raw-pointer root-view loads). Also ruled out: CBV
+  tables outside the CBV heap (vkback now counts them loudly, `cbv_table_word`: none), local arrays (none).
+  The dumps hold no SASS ("Shader Instructions Hash: 0"), so the failing machine instruction is not known yet.

@@ -159,6 +159,20 @@ impl VulkanBackend {
         d
     }
 
+    /// The user word of a CBV table (`push_one`, root kind 2): its byte offset in the CBV heap, from which the
+    /// program picks its constant views (`(word + 32 k) >> 5`). A table before the heap's start wraps and one past
+    /// `heap_slots` reaches descriptor bytes vkback never wrote: zeros, which RADV reads as a null view and NVIDIA
+    /// does not (crash dump of run 20261201-002926: mesh 56a84ca7, a Shader Instruction Error on a value read
+    /// through `BindlessCBV`). Counted loudly; the word stays what it was.
+    pub(crate) fn cbv_table_word(&mut self, table: u64, start: u64) -> u32 {
+        let slot = table.wrapping_sub(start) / 32;
+        if table < start || slot >= u64::from(self.cfg.heap_slots) {
+            let pipe = self.rec.cur_pipeline;
+            self.fail("CBV table outside the CBV heap (descriptors never written)", || format!("pipeline {pipe:#x} table {table:#x} heap start {start:#x} slot {slot}"));
+        }
+        table.wrapping_sub(start) as u32
+    }
+
     pub(crate) fn view_align(&self, cbv: bool) -> u64 {
         let l = &self.d.limits;
         let storage = l.min_storage_buffer_offset_alignment.max(4);

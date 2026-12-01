@@ -2622,7 +2622,7 @@ impl VulkanBackend {
         for u in &tr.user_words {
             let v = match u.root {
                 0 => self.rec.root_const(stage, u.slot, u.dword),
-                2 => self.rec.root_table(stage, u.slot).wrapping_sub(start) as u32,
+                2 => self.cbv_table_word(self.rec.root_table(stage, u.slot), start),
                 r if r >= 6 => match r - 6 {
                     0x100 => {
                         if self.mem_base == 0 {
