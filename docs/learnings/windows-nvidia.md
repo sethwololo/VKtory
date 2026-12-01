@@ -383,3 +383,9 @@ disabled itself here (internal error) and then crashed; it is no help with descr
   checkpoint (`mark`), so **the faulting shader ran in work without one: vkback's own command buffers between
   lists** (`record_setup` jobs: texture fills, the GPU detile, clears, uploads; or the present), not a title
   program. Next: checkpoints in `record_setup` and the fill/detile jobs (fillgpu.rs), then the same run again.
+- **Second loss with checkpoints, setup jobs included (run 232110, 2b8789a):** `READ_INVALID` at 0x64_db73_f000
+  (nothing ever bound there, no arena image at or below it either) with an `INSTRUCTION_POINTER_FAULT`, at serial
+  37 (the intro). The GPU again stopped after a list's `end` mark (1739); none of the 26 later markers ran,
+  setup-job checkpoints included. So the faulting shader is in neither a title op nor a `record_setup` job.
+  What has no checkpoint yet: the present (present.rs, the scale shader in present/scale.rs), which runs after
+  each frame's lists. Next: a checkpoint in the present's command buffer.

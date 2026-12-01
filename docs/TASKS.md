@@ -793,7 +793,8 @@ without F9: create `<run>\shot.req`; a stuck run's stacks: `cdbX64 -p <pid> -c "
      draw or dispatch (learnings "The read fault").
    - *2026-11-30, run 230918 (checkpoints):* the GPU stopped after a list's `end` mark with no later
      checkpoint reached: the faulting shader is in vkback's own work between lists (setup jobs: fills, GPU
-     detile, clears; or the present), not a title program. Next: checkpoints in `record_setup` / fillgpu.rs.
+     detile, clears; or the present), not a title program. Run 232110 with setup checkpoints (2b8789a): not a
+     setup job either. Next: a checkpoint in the present's command buffer (present.rs, present/scale.rs).
 3. **A validation run on Windows.**
    - **Goal:** the Khronos layer's errors on NVIDIA that upstream's list (above, "Vulkan validation errors")
      does not have; each is a device-loss or wrong-picture candidate here.
