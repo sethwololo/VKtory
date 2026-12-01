@@ -697,14 +697,17 @@ fn got(at: u64, n: u64) -> Vec<u64> {
 extern "C" fn replica_take(args: *mut c_void) -> i32 {
     entry(args, |c, m| {
         let mut words = vec![];
+        let mut left = vec![];
         for cand in m.replica_take(c.a[2] as usize) {
             if words.len() + 2 + cand.views.len() > c.a[1] as usize {
-                break;
+                left.push(cand.page); // did not fit: proposed again for the next call
+                continue;
             }
             words.push(cand.page as u64);
             words.push(cand.views.len() as u64);
             words.extend(cand.views.iter().map(|&(a, cpu)| a as u64 | u64::from(cpu)));
         }
+        m.replica_requeue(&left);
         put(c.a[0], c.a[1], &words)
     })
 }

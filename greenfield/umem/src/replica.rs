@@ -215,6 +215,9 @@ pub(crate) static ANY: AtomicBool = AtomicBool::new(false);
 /// the renderer thread and must not wait for the state lock the title's mapping threads hold.
 static PROPOSED: Mutex<(BTreeSet<usize>, Option<HashSet<usize>>)> = Mutex::new((BTreeSet::new(), None));
 
+/// Held through a copy back and its wait (`Memory::copy_back`). Order: this, then the gate, then the state lock.
+static RETURNING: Mutex<()> = Mutex::new(());
+
 /// A candidate handed to the PE side (`Memory::replica_take`): the page and every view of its backing page (title
 /// address, CPU-mapped).
 pub struct Candidate {
@@ -366,6 +369,9 @@ impl crate::Memory {
     /// `rebind` every view of each also goes back to its master and the replica is released). Waits until the copies
     /// ran. Returns the CPU views of the pages handled.
     fn copy_back(&self, keys: &[(u32, u64)], rebind: bool) -> Vec<usize> {
+        // One copy back at a time, its wait included: a second return of the same page would find no replica while the
+        // first one's copy still runs, and its caller would give the CPU the master before the bytes are there.
+        let _one = RETURNING.lock().unwrap_or_else(|e| e.into_inner());
         let gate = self.gate.write().unwrap_or_else(|e| e.into_inner());
         let mut st = crate::lockwait::lock(&self.state).unwrap();
         let keys: Vec<(u32, u64)> = keys.iter().copied().filter(|k| st.replicas.by_backing.contains_key(k)).collect();
@@ -419,10 +425,31 @@ impl crate::Memory {
     /// PE side gives them their access back). Empty: it had no replica (another thread returned it).
     pub fn replica_return(&self, at: usize) -> Vec<usize> {
         let k = {
-            let st = crate::lockwait::lock(&self.state).unwrap();
-            Self::backing_page(&st, at / PAGE as usize * PAGE as usize)
+            let mut st = crate::lockwait::lock(&self.state).unwrap();
+            let Some(k) = Self::backing_page(&st, at / PAGE as usize * PAGE as usize) else { return vec![] };
+            // Touched between `replica_take` and `replica_commit` (its views lost their access, it has no replica yet):
+            // it is not promoted (`replica_commit` finds it gone) and its views get their access back now.
+            if let Some(views) = st.replicas.promoting.remove(&k) {
+                st.replicas.returned.insert(k);
+                st.replicas.counts[1] += 1;
+                return views.into_iter().filter(|v| v.1).map(|v| v.0).collect();
+            }
+            k
         };
-        k.map_or(vec![], |k| self.copy_back(&[k], true))
+        self.copy_back(&[k], true)
+    }
+
+    /// Candidates taken that did not fit the caller's answer: not promoting any more, and proposed again.
+    pub fn replica_requeue(&self, pages: &[usize]) {
+        {
+            let mut st = crate::lockwait::lock(&self.state).unwrap();
+            for &a in pages {
+                if let Some(k) = Self::backing_page(&st, a) {
+                    st.replicas.promoting.remove(&k);
+                }
+            }
+        }
+        PROPOSED.lock().unwrap_or_else(|e| e.into_inner()).0.extend(pages.iter().copied());
     }
 
     /// `out.len()` bytes at title address `at` as the GPU left them, for our own CPU reads of a range with replicas

@@ -608,10 +608,13 @@ fn pool_view(offset: u64, len: usize, at: usize, own: bool, gpu_only: bool) -> b
     let r = call(c, OP_POOL_VIEW, &[p.id, offset, len as u64, at as u64, want, flags]);
     if r.ret == 0 && !gpu_only && victory_gpu::pageprot::any() {
         // A new CPU view of pages with a VRAM replica: no CPU access there (victory-gpu pageprot.rs).
-        let mut pages = vec![0u64; len.div_ceil(64 << 10)];
+        let mut pages = vec![0u64; len.div_ceil(64 << 10) + 1];
         let n = call(c, codes::OP_REPLICA_PAGES, &[at as u64, len as u64, pages.as_mut_ptr() as u64, pages.len() as u64]).ret.max(0);
         for &a in &pages[..n as usize] {
-            victory_gpu::pageprot::replica_on(a as usize / victory_gpu::pageprot::BLOCK);
+            if !victory_gpu::pageprot::replica_on(a as usize / victory_gpu::pageprot::BLOCK) {
+                // The view keeps CPU access to a page whose live bytes are in VRAM (rule 9).
+                tracing::error!(view = format_args!("{a:#x}"), "rule32: umem: a new view of a page with a VRAM replica kept its CPU access");
+            }
         }
     }
     if r.ret == 0 && class & (super::viewspace::CPU_CACHED | super::viewspace::BOTH_CACHED) != 0 {

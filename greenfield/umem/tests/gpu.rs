@@ -505,3 +505,23 @@ fn replica_promote_gpu_write_synced_read_return() {
     assert!(h.mem.replica_take(8).is_empty(), "proposed once; a returned page is not taken again");
     h.mem.decommit(&b).unwrap();
 }
+
+/// A page touched between `replica_take` and `replica_commit` (review of 6e423ce): the return hands back its CPU
+/// views, and the commit does not promote it.
+#[test]
+fn replica_touched_while_promoting_is_not_promoted() {
+    let h = harness(small_cfg());
+    if h.mem.replica_line().is_none() {
+        println!("  replicas off: skipped");
+        return;
+    }
+    const P: usize = 64 << 10;
+    let w = window(4 * MIB);
+    let b = h.mem.commit(Kind::GttCached, w, MIB).unwrap();
+    h.mem.replica_propose(w + P, P as u64);
+    assert_eq!(h.mem.replica_take(8).len(), 1);
+    assert_eq!(h.mem.replica_return(w + P), vec![w + P], "its CPU view comes back");
+    assert_eq!(h.mem.replica_commit(&[w + P]), vec![w + P], "not promoted");
+    assert!(h.mem.replicated_in(w, MIB).is_empty());
+    h.mem.decommit(&b).unwrap();
+}

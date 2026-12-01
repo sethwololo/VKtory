@@ -42,10 +42,12 @@ def mono_anchor():
 
 off_w = mono_anchor()
 world = None
-for l in open(os.path.join(D, 'autorun.txt')):
+# The world's arrival: tools/play.sh writes autorun.txt, scripts/play.ps1 (Windows) autopress.txt, the same line.
+AUTO = next((os.path.join(D, n) for n in ('autorun.txt', 'autopress.txt') if os.path.exists(os.path.join(D, n))), os.path.join(D, 'autorun.txt'))
+for l in open(AUTO):
     m = re.search(r'in the world at (\d+):(\d+):(\d+)', l)
     if m:
-        mt = os.stat(os.path.join(D, 'autorun.txt')).st_mtime; d = time.localtime(mt)
+        mt = os.stat(AUTO).st_mtime; d = time.localtime(mt)
         w_ = time.mktime((d.tm_year, d.tm_mon, d.tm_mday, int(m[1]), int(m[2]), int(m[3]), 0, 0, -1))
         if w_ > mt + 60: w_ -= 86400   # the run crossed midnight: the world came on the day before the file's last write
         world = (w_ - off_w) * 1e9

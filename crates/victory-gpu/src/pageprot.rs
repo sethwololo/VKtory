@@ -42,19 +42,15 @@ fn replicas() -> std::sync::MutexGuard<'static, BTreeMap<usize, Shadow>> {
 /// `VirtualProtect(at, len, prot, old)` for title data. Blocks with a replica keep `PAGE_NOACCESS`: `prot` becomes
 /// their shadow, and `old` is their shadow before (for the first page, as `VirtualProtect` answers). Returns what `VirtualProtect` returns (nonzero: done).
 pub fn protect(at: usize, len: usize, prot: PAGE_PROTECTION_FLAGS, old: &mut PAGE_PROTECTION_FLAGS) -> i32 {
-    if !ANY.load(std::sync::atomic::Ordering::Acquire) || len == 0 {
+    // Every call under the lock, the plain ones too: a replica made between a look and the call would be overwritten
+    // (review of 6e423ce). Uncontended it costs a lock per call; the guards make some 4,000 calls a second at most.
+    let mut r = replicas();
+    let (first, end) = (at / BLOCK, (at + len).div_ceil(BLOCK));
+    if len == 0 || r.range(first..end).next().is_none() {
         // SAFETY: the caller's range of title memory; protection only.
         return unsafe { VirtualProtect(at as *const _, len, prot, old) };
     }
-    let mut r = replicas();
-    let (first, end) = (at / BLOCK, (at + len).div_ceil(BLOCK));
-    if r.range(first..end).next().is_none() {
-        drop(r);
-        // SAFETY: as above.
-        return unsafe { VirtualProtect(at as *const _, len, prot, old) };
-    }
-    // Block by block: the replica blocks' shadow, the others' protection. Under the lock, so a replica cannot come
-    // or go between the look and the call.
+    // Block by block: the replica blocks' shadow, the others' protection.
     let mut a = at;
     let mut answered = false;
     while a < at + len {
@@ -86,6 +82,8 @@ pub fn protect(at: usize, len: usize, prot: PAGE_PROTECTION_FLAGS, old: &mut PAG
 /// Block `block` gets a replica: its CPU access goes (`PAGE_NOACCESS`), what was there becomes its shadow. False if
 /// the protection could not be changed (then nothing changed).
 pub fn replica_on(block: usize) -> bool {
+    // The handler first: a touch right after the protection below must find it.
+    install();
     let mut r = replicas();
     if r.contains_key(&block) {
         return true;
@@ -99,8 +97,6 @@ pub fn replica_on(block: usize) -> bool {
     r.insert(block, shadow);
     EVER.lock().unwrap_or_else(|e| e.into_inner()).insert(block);
     ANY.store(true, std::sync::atomic::Ordering::Release);
-    drop(r);
-    install();
     true
 }
 
@@ -196,7 +192,7 @@ pub fn coherent(at: usize) -> bool {
 }
 
 /// Brings a page back from its replica (vklive.rs: umem's `OP_REPLICA_RETURN`): the CPU views of its backing page.
-type Returner = Box<dyn Fn(usize) -> Vec<usize> + Send + Sync>;
+type Returner = Box<dyn Fn(usize) -> Option<Vec<usize>> + Send + Sync>;
 static RETURNER: std::sync::OnceLock<Returner> = std::sync::OnceLock::new();
 
 /// vklive.rs at start: how a page comes back from its replica.
@@ -211,7 +207,12 @@ static RETURNS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::
 /// again; then every CPU view of it gets its shadow protection. Not on the faulting thread's stack (`on_fault` hands
 /// it to [`worker`]): it calls into umem and the driver.
 fn give_back(at: usize) {
-    let views = RETURNER.get().map_or_else(Vec::new, |f| f(at));
+    let Some(views) = RETURNER.get().and_then(|f| f(at)) else {
+        // umem did not answer: the page keeps its replica and its views no access (the access faults again and,
+        // still a replica, ends in the crash reporter: rule 9).
+        tracing::error!(at = format_args!("{at:#x}"), "rule32: pageprot: a page's return from its replica failed");
+        return;
+    };
     for v in &views {
         replica_off(v / BLOCK);
     }
@@ -282,9 +283,17 @@ unsafe extern "system" fn on_fault(info: *mut windows_sys::Win32::System::Diagno
     let at = r.ExceptionInformation[1];
     let write = r.ExceptionInformation[0] == 1;
     // The access starts at `at` and may run into the next block (a 32-byte store at 0x..ffe8, run 20261201-122608: the
-    // system names the access's start, not its faulting byte): the replica blocks of `[at, at + WIDEST)`.
+    // system names the access's start, not its faulting byte). Its own block first; the next one only when its own
+    // block allows the access, so a guard's fault near a block's end does not bring back the neighbour's replica.
     const WIDEST: usize = 64;
-    let touched: Vec<usize> = [at, at + WIDEST - 1].iter().map(|&a| a / BLOCK * BLOCK).filter(|&a| has_replica(a)).collect();
+    let end = at + WIDEST - 1;
+    let touched: Vec<usize> = if has_replica(at) {
+        vec![at / BLOCK * BLOCK]
+    } else if end / BLOCK != at / BLOCK && has_replica(end) && allowed_now(at, write) {
+        vec![end / BLOCK * BLOCK]
+    } else {
+        vec![]
+    };
     if touched.is_empty() {
         // Another thread brought the page back between this thread's fault and this look (several threads copying
         // into neighbouring pages at load did, run 20261201-122158): run the access again if it is allowed now.
@@ -304,10 +313,11 @@ unsafe extern "system" fn on_fault(info: *mut windows_sys::Win32::System::Diagno
     if n < 16 {
         tracing::info!(address = format_args!("{at:#x}"), write, rip = format_args!("{:#x}", r.ExceptionAddress as usize), "a CPU touch of a page with a VRAM replica: it comes back");
     }
-    for a in touched {
+    for &a in &touched {
         give_back_waiting(a);
     }
-    CONTINUE_EXECUTION
+    // Still a replica: its return failed (logged); the fault goes on to the crash reporter.
+    if touched.iter().any(|&a| has_replica(a)) { CONTINUE_SEARCH } else { CONTINUE_EXECUTION }
 }
 
 /// The protection of the page at `at` now (0: not committed).
@@ -339,7 +349,10 @@ fn allowed_now(at: usize, write: bool) -> bool {
 fn install() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        std::thread::Builder::new().name("pageprot-return".into()).spawn(worker).ok();
+        // A helper that must run (rule 33): without it every fault on a replica would wait forever.
+        if let Err(e) = std::thread::Builder::new().name("pageprot-return".into()).spawn(worker) {
+            panic!("pageprot: the return thread did not start: {e}");
+        }
         // SAFETY: a handler that only looks at replica blocks.
         unsafe { windows_sys::Win32::System::Diagnostics::Debug::AddVectoredExceptionHandler(1, Some(on_fault)) };
     });

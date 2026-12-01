@@ -420,7 +420,8 @@ a sample is suspect: repeat without `VICTORY_STACKS` before reading it as the ti
   `<scratch>/boat30-2/run.sh <name> [env..]` (merge1129/run.sh plus `greenfield/tools/frec/schedsamp.py` at
   `SCHED_MS=20` and `perfrun.sh` at `PERF_HZ=500`, whole run, CLOCK_MONOTONIC; copies the build's victory.pdb into the
   run). Standard scene: `START=boat SKIP_HOLD=0 SKIP_REPEAT=0 MEASURE=1`. Read: `python3 -I
-  greenfield/tools/frec/frames.py <run> [from_s to_s] [-m 33.3] [-n 20] [--no-perf]` (the first call writes
+  greenfield/tools/frec/frames.py <run> [from_s to_s] [-m 33.3] [-n 20] [--no-perf]` (on Windows: `play.ps1 -Extra
+  @{VKB_LAT=<file>}`, the file copied to `<run>\lat.txt`; the world's start comes from `autopress.txt` there) (the first call writes
   `<run>/perf.leaf.txt` from perf.data, ~30 s for a 150 s run). victory.exe addresses are named from the PDB in the run
   dir (`FREC_PDB_DIR=<bin>` for older runs), the title's code as `[title +offset]`. Older runs without frec/sched/perf
   still get the lat-trace part; runs before boat30-2 have no own times (groups then count nested labels twice).

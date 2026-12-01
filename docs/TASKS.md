@@ -995,41 +995,43 @@ without F9: create `<run>\shot.req`; a stuck run's stacks: `cdbX64 -p <pid> -c "
    - **Start:** a new run on 6780e86 or later with
      `play.ps1 -Extra @{VK_INSTANCE_LAYERS='VK_LAYER_KHRONOS_validation'; ...}`, house scene; compare with the
      list above (the 2026-11-30 output is not in the repository).
+   - **Rechecked 2026-12-01 on 6e423ce** (runs 20261201-132354 with replicas, 132739 without; the same 27 distinct
+     VUIDs in both). Gone since 2026-11-30: `VkSparseMemoryBind-memory-02730`, `...-07033`, `VkShaderModuleCreateInfo-
+     pCode-08740`/`-08742`, `vkBindImageMemory-memory-02728`, `VkBindSparseInfo-pSignalSemaphores-03249`,
+     `-pWaitSemaphores-03250`, `VkSubmitInfo-pSignalSemaphores-03242`. New, not investigated:
+     `RuntimeSpirv-shaderDenormPreserveFloat64-06298`, `VkGraphicsPipelineCreateInfo-renderPass-06062` and `-06582`,
+     `VkImageCreateInfo-pNext-01443`, `VkImageViewCreateInfo-pNext-02662` and `-usage-08931`,
+     `vkCmdDrawMeshTasksEXT-blendEnable-04727`, `vkCreateSampler-maxSamplerAllocationCount-04110` (vkback's
+     `sampler_cache` should keep it under 4000). Still: 01096, 08045, 10153 and the 18 `VkPipelineLayoutCreateInfo-*`.
 4. **M1 scenes.** *M1 leftover, after M2.* Screenshots of the prison cell and the boat start against the Linux
    reference; list what differs (`shot.req`). The user's save is past both; the house scene stands in until a new
    save reaches them.
-6a. **VRAM replicas for title memory (decided 2026-12-01, grilling; in progress; M2, next).** Phase A is done
-   (5c2b394). A second grilling (2026-12-01) planned one owner of page protection (`victory-gpu` `pageprot.rs`, layers
-   title / guard / replica, one VEH) for replicas of the pool's 0x2004 pages; a review then put two measurements first,
-   and they moved the target (learnings windows-nvidia.md, "Where the hot dispatches' memory lives"): the costliest
-   dispatches read and write **write-combined** memory (the 0x2404 heap, the pool's write-combined space), which the
-   title's CPU writes every frame, and the pool's 0x2004 pages hardly appear. Replicas of the pages those dispatches
-   write (UAV) ran 45 s with no CPU touch; replicas of the buffers they read ended at the title's next CPU write.
-   **Next: grill the write-combined design** (master + replica where the CPU's writes are carried to the replica
-   before the GPU uses them, e.g. the guards' write watch at 4 KiB parts, copied at each submission; pages both the CPU
-   and the GPU write; the coherent 0x22004 heaps stay out) before phases B/C, and measure with the dispatches' group
-   counts beside their times (the gathers are indirect).
-   - **Goal:** the GPU reads and writes title pages at VRAM speed. Today every title chunk is exported (to map it at
-     the title address) and any export runs at 21-27 GB/s against 199 GB/s (winmem-probe `gpu-bw`): ~1 fps.
-   - **Design (upstream's memory-placement.md "Refinement", built in issue #17's fork):** per 64 KiB pool page, a
-     replica in unexported device-local VRAM (256 MiB blocks, type 1); every GPU view of the page (title window
-     binds) points at it; the master stays allocated at the title address and its CPU views are `PAGE_NOACCESS`.
-     Promotion at the pool view (GPU copy master -> replica + rebind + protect); the first CPU touch faults (VEH)
-     and the page goes back (GPU copy replica -> master, rebind, unprotect, retry), with vkback's submissions held
-     so no GPU write lands between the copy and the rebind. Write-combined pages stay out (CPU writes every frame).
-     Our HLE writers return pages by fault at first; an explicit notice (copy master -> replica) comes once the
-     counters show the cost. Budget 6 GB (switch), overflow counted; counters in the umem line; on by default on
-     Windows, behind a `UMEM_` switch on Linux. Memory: vram-replicas decision.
-   - **Phases:** A infrastructure (blocks, page allocator, GPU copies in umem's bind flushes); B promotion;
-     C return (VEH + held submissions); D measurement (gpuprof in the house, 2 runs per arm, screenshots).
-   - **Start:** `greenfield/umem/src/binds.rs` (flushes, `queue_submit`, `bind_wait`), `mapping.rs`
-     (`pool_view_with`, `map_pieces`), `lib.rs` (`State`, `Mapping`, `queue_bind`), `os_windows.rs`; victory-gpu
-     `watch.rs` (its VEH), victory-hle `umem.rs` / `viewspace.rs` (pool window, view spaces).
+6a. **VRAM replicas of the pages the GPU writes (2026-12-01; done, step 1).** Built: one owner of CPU page protection
+   (46876c8, victory-gpu `pageprot.rs`) and replicas (6e423ce + the review fixes after it): vkback proposes the pages it
+   binds as unordered views, the PE side drops coherent (`PAGE_GRAPHICS_COHERENT`) and kernel-pinned pages and takes the
+   CPU access away, umem copies and rebinds under a gate; a CPU touch brings a page back (not promoted again). On by
+   default on Windows (`UMEM_REPLICA_MB`, 6144), off elsewhere. Measured A B B A in the house: 1.83 -> 2.53 fps, GPU
+   536 -> 386 ms a frame; ~741 MiB of replicas, ~1,330 pages brought back (at load). Validation: the same 27 VUIDs
+   with and without. Learnings windows-nvidia.md, "VRAM replicas of the pages the GPU writes".
+   - **Known gaps (not seen in the runs; each a wrong-picture or lost-write candidate):** kernel *reads* of title
+     buffers (WriteFile and similar) are not hooked and fail on a replicated page; a page promoted while a synchronous
+     ReadFile into it runs is not serialised against it; linear textures bound in place (vkback `imgmake.rs`,
+     `memory_of`) use the master's memory directly, so one over a replicated page diverges; vkback's `read_synced`
+     waits for all submitted GPU work (no synced read seen yet); `PROPOSED`/`COHERENT`/`PINNED` are never pruned
+     (a freed and reused address is not proposed again).
+6c. **umem's GPU test `span_of_follows_view_changes` fails on Windows** (seen on a36c376 and 6e423ce): the test
+   binary ends at "vkQueueBindSparse failed for batch 3 (1 binds): ERROR_VALIDATION_FAILED_EXT", alone or with the
+   others (`cargo test -p umem --test gpu`); the other 13 pass with `--skip span_of_follows_view_changes`. Not looked
+   into.
+6b. **Step 2: the memory the CPU writes and the GPU reads (M2, next).** The BVH refit is half the frame now (245 ms,
+   `BVH_CopyForBVHUpdate` 212 ms): it reads memory below 4 GiB and the write-combined heap, which the title's CPU writes
+   every frame. Replicas there need the CPU's writes carried to the replica before the GPU uses them (the guards' write
+   watch, 4 KiB parts, copies at each submission; pages both sides write). A design change: grill it first.
 5. **Wave32 leftovers.** *M1 leftover, after M2.* Five compute pipelines do not run (three need 64 lanes, two do not translate for a
    32-lane host) and some keep lane branches per lane ("wave-wide branches in a thread group of several console
    waves"). readmet3xt-lab/foxhound (GPL-3) has `with_pair_meetings` for the latter. A port is a big decision:
    grill it first (CLAUDE.md).
-6. **Performance (M2).** ~1.2 fps in the world with real data (the 8-11 fps runs read zeros; learnings "Where
+6. **Performance (M2).** ~2.5 fps in the world after 6a (2026-12-01; next 6b). Before 6a: ~1.2 fps with real data (the 8-11 fps runs read zeros; learnings "Where
    the GPU time goes in the world"; the IrradianceCache gather takes 116 ms against 0.7-0.9 ms on RADV). The
    first measurement is done: exported memory, every title chunk, reads at 21-27 GB/s (winmem-probe `gpu-bw`),
    hence 6a. After 6a: the standard measurement (AGENTS.md "Performance measurements") in the house scene with

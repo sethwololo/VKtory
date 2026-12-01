@@ -405,13 +405,20 @@ fn replica_step(c: &'static Client) {
     static RETURNER: std::sync::Once = std::sync::Once::new();
     RETURNER.call_once(|| {
         crate::pageprot::set_returner(Box::new(move |at| {
-            let mut views = vec![0u64; 256];
+            // A backing page's views: a few, at most the title's aliases of one page (watch.rs MANY_VIEWS, 64).
+            let mut views = vec![0u64; 4096];
             let n = op(c, codes::OP_REPLICA_RETURN, [at as u64, views.as_mut_ptr() as u64, views.len() as u64, 0, 0, 0]);
-            views.truncate(n.max(0) as usize);
-            views.into_iter().map(|v| v as usize).collect()
+            if n < 0 || n as usize == views.len() {
+                return None; // the call failed, or the answer may be cut: the caller keeps the page's replica layer
+            }
+            views.truncate(n as usize);
+            Some(views.into_iter().map(|v| v as usize).collect())
         }));
     });
-    let mut w = vec![0u64; 8192];
+    // One buffer for every step (the steps run one after another, under `SENDING`).
+    static W: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+    let mut w = W.lock().unwrap_or_else(|e| e.into_inner());
+    w.resize(8192, 0);
     let n = op(c, codes::OP_REPLICA_TAKE, [w.as_mut_ptr() as u64, w.len() as u64, 64, 0, 0, 0]);
     if n <= 0 {
         return;

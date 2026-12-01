@@ -12,9 +12,11 @@ Every number below comes from this machine. Probes: `greenfield/tools/winmem-pro
   and renders the world (the house scene) with no device loss and no loud-fail lines (run 20261201-101902, after
   the upstream merge 6780e86). Left for after M2: the validation VUIDs (TASKS item 3 lists the 27 of 2026-11-30),
   the prison cell and boat scenes, the wave32 leftovers.
-- **The world runs at ~1.2 fps (~810 ms of GPU a frame) because every title chunk is exported**, and any export
-  reads at 21-27 GB/s against 199 GB/s unexported on the 4090 (below, winmem-probe `gpu-bw`). The fix under way is
-  VRAM replicas (TASKS 6a).
+- **The world runs at ~2.5 fps (~390 ms of GPU a frame) with VRAM replicas of the pages the GPU writes** (6e423ce,
+  on by default on Windows; ~1.8 fps / ~540 ms without them, A B B A below, "VRAM replicas of the pages the GPU
+  writes"). Every title chunk is exported, and any export reads at 21-27 GB/s against 199 GB/s unexported on the 4090
+  (winmem-probe `gpu-bw`); the BVH refit, which reads memory the CPU writes, is half the frame now.
+  *Superseded 2026-12-01:* "~1.2 fps (~810 ms of GPU a frame); the fix under way is VRAM replicas".
 - **The costliest dispatches (the GI gathers, the BVH copy) read and write write-combined memory** (the 0x2404 heap
   and the pool's write-combined space), which the title's CPU also writes every frame; the pool's 0x2004 pages hardly
   appear (below, "Where the hot dispatches' memory lives"). Replicas must carry CPU writes over for that memory.
@@ -563,3 +565,49 @@ per-op binding dump (`VKB_WATCH='0:0' VKB_WATCH_SHADER=<hash prefixes>`, then `f
   hang in the experiment above (section "VRAM replicas: the experiment without coherence"). Not proved either way;
   that experiment replicated every `GttCached` mapping, the coherent 0x22004 heaps included, where the title and the
   GPU exchange data while both run.
+
+## VRAM replicas of the pages the GPU writes: built and measured (2026-12-01) - *Solid* (A B B A, pairs agree)
+
+Built in 46876c8 (one owner of page protection, victory-gpu `pageprot.rs`) and 6e423ce (replicas: vkback proposes
+the pages it binds as unordered views, the PE side protects, umem copies and rebinds; a CPU touch brings a page back).
+
+- **Measured** (house scene, ~105 world s each, `VKB_CHECKPOINTS=0`, `VKB_LAT` + frames.py, A = `UMEM_REPLICA_MB=0`):
+
+  | run | replicas | frame mean | fps | p50 / p90 / p99 ms | GPU busy a frame |
+  |---|---|---|---|---|---|
+  | A1 20261201-131307 | off | 543.8 ms | 1.84 | 712 / 864 / 1270 | 531 ms |
+  | B1 20261201-131541 | on | 389.8 ms | 2.57 | 464 / 485 / 961 | 380 ms |
+  | B2 20261201-131814 | on | 401.7 ms | 2.49 | 467 / 574 / 1025 | 391 ms |
+  | A2 20261201-132047 | off | 552.2 ms | 1.81 | 700 / 865 / 1409 | 541 ms |
+
+  -28 % frame time and GPU time, +38 % fps. umem line in each B run: ~11,860 pages (741 MiB) with a replica, 13,184
+  promoted, ~1,330 brought back by a CPU touch, none refused, no synced read. (The house is no performance scene, AGENTS.md;
+  both pairs agree within 3 %.)
+- **Where it went** (gpuprof, run 20261201-130848, the balcony view, 31,984 marks): 533 ms serialised against 921 ms for
+  the same view without replicas (run 112610's second frame, 31,898 marks). RT/GI compute 58 ms (258-284 ms before);
+  `CS_IrradianceCache_GatherCopy` and `CS_Primary_GatherCopy` (114-157 and 60 ms before) are no longer among the 60
+  costliest families. **The BVH refit is half the frame now** (245 ms; `BVH_CopyForBVHUpdate` 212 ms in 63 ops): it
+  reads memory the CPU writes (below 4 GiB and the write-combined heap), which this step leaves exported.
+- **The title protects title memory per 4 KiB page inside a 64 KiB block** (run 20261201-122452: a block whose first page
+  had no access and the rest was writable). A replica's saved protection per block made the whole block inaccessible on
+  return and the title's next write crashed. `pageprot` keeps it per 4 KiB page.
+- **`VirtualQuery` reports a write-combined view as 0x404 (`PAGE_READWRITE | PAGE_WRITECOMBINE`), and `VirtualProtect`
+  refuses that value on a mapped view** (error 87, run 20261201-122743): the caching type is the section's. Restoring
+  a protection takes the caching bits off.
+- **The system names an access's start, not its faulting byte** (32-byte stores at 0x..ffe8 into the next block, runs
+  122452-122608): the handler brings back every replica block in `[address, address + 64)`.
+- **The title's CPU writes the pages the GPU writes, at load**: ~1,330 pages come back by a write, nearly all within
+  seconds of the world's load (memcpy from the runtime's copy routine), and are not promoted again; the 16 logged
+  were writes.
+- Not seen in ~10 minutes of world: a return during play, a synced read by vkback, a replica past the budget.
+- **Review of 6e423ce (a read-only agent over the last 43 commits) found two races, fixed before the measurement was
+  taken as final** (the A B B A above ran on 6e423ce; a functional run on the fixed build, 20261201-133212, gave the
+  same counters): a second return of a page found no replica while the first one's copy back still ran, and gave the
+  CPU the master early (returns now one at a time, their wait included); a CPU touch between the PE side's protection
+  and umem's commit gave the view its access back and the commit then promoted the page (a return now drops a page
+  being promoted). Also: every `pageprot::protect` runs under its lock (a replica made between a look and the call
+  was overwritten); the fault handler is installed before the first `PAGE_NOACCESS`; a guard's fault near a block's
+  end no longer brings back the next block's replica; a failed return keeps the replica layer (loud) instead of
+  giving the CPU a stale master.
+- **Validation (rule 30), runs 20261201-132354 (replicas on) and 132739 (off), house, core checks: the same 27
+  distinct VUIDs in both.** Replicas add none. The list differs from the 2026-11-30 run (TASKS item 3).
