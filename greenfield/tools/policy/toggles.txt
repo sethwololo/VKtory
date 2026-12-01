@@ -29,6 +29,7 @@ VKB_STRICT             option 1 = every rule-32 error (umem loud.rs, victory-hle
 VKB_FILL_PARTIAL       ab     0 = a texture fill is refused whole while any page of its memory is not mapped, instead of zeros there (fill.rs, vram-3)
 VKB_COVER              debug  coverage dump of one pipeline
 VKB_CLAMP_VERIFY       debug  1 = check indirect dispatches at risk of args read early by the epoch prologue clamp (sync.rs verify_clamp, gpu-hints #5)
+VKB_CHECKPOINTS        debug  1 = an NVIDIA checkpoint per op; after a device loss, the op each stage last passed (checkpoint.rs)
 VKB_DIFFBUF            debug  buffer diff
 VKB_DRY                debug  vk-replay: no GPU work
 VKB_VALDUMP            debug  <pixel hash prefix>[:<w>x<h>]: every 32-bit value of that pixel shader at the probe point's 32x32 texels -> <shot>.valdump.bin (valdump.rs, jar)

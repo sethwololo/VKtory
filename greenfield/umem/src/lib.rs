@@ -582,6 +582,9 @@ impl Memory {
                 // What the device says of a device loss (vkback host.rs `report_fault`): on NVIDIA a GPU read at an
                 // address nothing is bound to loses the device, where RADV logs a VM fault and goes on.
                 if has(ash::ext::device_fault::NAME) { exts.push(ash::ext::device_fault::NAME.as_ptr()); g2 = g2.push_next(&mut fault); }
+                // Which draw or dispatch a device loss stopped at (vkback checkpoint.rs, `VKB_CHECKPOINTS`): NVIDIA
+                // only. No feature struct; nothing costs until a checkpoint is recorded.
+                if has(ash::nv::device_diagnostic_checkpoints::NAME) { exts.push(ash::nv::device_diagnostic_checkpoints::NAME.as_ptr()); }
                 // 64-bit atomics on image storage: translated programs use them (VUID-RuntimeSpirv-None-06288).
                 if has(ash::ext::shader_image_atomic_int64::NAME) { exts.push(ash::ext::shader_image_atomic_int64::NAME.as_ptr()); g2 = g2.push_next(&mut image64); }
                 // Every queried feature stays on, robustBufferAccess included: robustBufferAccess2 requires it
@@ -661,6 +664,11 @@ impl Memory {
     pub fn has_conservative(&self) -> bool {
         self.cfg.full_features && unsafe { self.instance.enumerate_device_extension_properties(self.pdev) }
             .is_ok_and(|v| v.iter().any(|e| e.extension_name_as_c_str() == Ok(ash::ext::conservative_rasterization::NAME)))
+    }
+    /// VK_NV_device_diagnostic_checkpoints enabled (full_features and offered: no feature struct).
+    pub fn has_checkpoints(&self) -> bool {
+        self.cfg.full_features && unsafe { self.instance.enumerate_device_extension_properties(self.pdev) }
+            .is_ok_and(|v| v.iter().any(|e| e.extension_name_as_c_str() == Ok(ash::nv::device_diagnostic_checkpoints::NAME)))
     }
     /// VK_EXT_image_view_min_lod enabled with its `minLod` feature (full_features, offered and supported).
     pub fn has_min_lod(&self) -> bool {

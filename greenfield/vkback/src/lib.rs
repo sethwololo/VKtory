@@ -65,6 +65,7 @@ mod fill;
 mod refresh;
 mod fillgpu;
 mod submit;
+mod checkpoint;
 mod twin;
 mod copysub;
 mod viewport;
@@ -645,6 +646,7 @@ pub struct VulkanBackend {
     pass_open: Option<(Vec<TargetRef>, Option<TargetRef>, vk::Extent2D)>,
     bound: (vk::CommandBuffer, [vk::Pipeline; 2], [vk::PipelineLayout; 2]),
     marks_on: bool,
+    checkpoints: checkpoint::Ring,
     /// Per mark: (pipeline, list number, pass number) of the profiled frame (gpuprof.rs).
     mark_tags: Vec<(u64, u32, u32)>,
     /// gpuprof.rs: list and pass numbering of the profiled frame.
@@ -729,7 +731,7 @@ impl VulkanBackend {
             let (set_layouts, pipe_layout) = (layout.sets, layout.pipe);
             let samplers: Vec<vk::Sampler> = vec![];
             let mesh = ash::ext::mesh_shader::Device::new(&d.instance, &d.dev);
-            let vk = tape::Tape::new(tape::Fns { dev: d.dev.clone(), m5: d.m5.clone(), mesh, dbx: dbx.clone() }, d.pool, d.family);
+            let vk = tape::Tape::new(tape::Fns { dev: d.dev.clone(), m5: d.m5.clone(), mesh, dbx: dbx.clone(), nv: checkpoint::fns(&d) }, d.pool, d.family);
             let mut be = VulkanBackend {
                 status: vec![],
                 list_start: (0, 0, 0, BTreeMap::new()),
@@ -956,6 +958,7 @@ impl VulkanBackend {
                 pass_open: None,
                 bound: (vk::CommandBuffer::null(), [vk::Pipeline::null(); 2], [vk::PipelineLayout::null(); 2]),
                 marks_on: crate::envc!("VKB_MARKS").map_or(true, |v| v != "0"),
+                checkpoints: Default::default(),
                 mark_tags: vec![],
                 prof_tags: gpuprof::ProfTags::default(),
                 prof_indirect: vec![],
@@ -1266,6 +1269,7 @@ impl VulkanBackend {
 
     /// Op-class timeline mark: the GPU time until the next mark in the same command buffer counts for `label`.
     fn mark(&mut self, cb: vk::CommandBuffer, label: &'static str) {
+        self.checkpoint(cb, label);
         let n = self.marks.len() as u32;
         if n < MK_CAP && self.marks_on {
             let t = self.prof_tags.tag(label);

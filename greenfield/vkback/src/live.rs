@@ -396,6 +396,9 @@ impl Live {
                 // Remaps are not waited for any more (the remapper maps what is left in order).
                 crate::maporder::stop();
                 (self.log)(&format!("vkback live: DEVICE LOST at present {}; the renderer stops recording and frees its work (issues: {:?})", self.stats.presents, self.be.issues.iter().filter(|(k, _)| k.contains("lost") || k.contains("failed")).collect::<Vec<_>>()));
+                // Which op the GPU stopped at (VKB_CHECKPOINTS=1), before the work is freed.
+                let log = &mut self.log;
+                self.be.report_checkpoints(&mut |s| log(s));
                 self.be.release_after_loss();
             }
             self.answer_signals(d);

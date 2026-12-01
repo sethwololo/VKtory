@@ -66,6 +66,8 @@ pub struct Fns {
     pub m5: Option<ash::khr::maintenance5::Device>,
     pub mesh: ash::ext::mesh_shader::Device,
     pub dbx: ash::ext::descriptor_buffer::Device,
+    /// NVIDIA checkpoints (`VKB_CHECKPOINTS=1` on a device that has them; checkpoint.rs).
+    pub nv: Option<ash::nv::device_diagnostic_checkpoints::Device>,
 }
 
 /// A begin_rendering's info with its attachments owned.
@@ -127,6 +129,8 @@ pub enum Op {
     DepthWriteEnable(bool),
     PrimitiveTopology(vk::PrimitiveTopology),
     PrimitiveRestartEnable(bool),
+    /// An NVIDIA checkpoint with this marker (checkpoint.rs).
+    Checkpoint(u64),
 }
 
 /// A command buffer's recorded commands.
@@ -542,6 +546,11 @@ pub unsafe fn replay(f: &Fns, cb: vk::CommandBuffer, op: &Op, bytes: &[u8]) {
             Op::DrawMeshIndirect(b, o, n, s) => f.mesh.cmd_draw_mesh_tasks_indirect(cb, *b, *o, *n, *s),
             Op::Dispatch(x, y, z) => d.cmd_dispatch(cb, *x, *y, *z),
             Op::DispatchIndirect(b, o) => d.cmd_dispatch_indirect(cb, *b, *o),
+            Op::Checkpoint(m) => {
+                if let Some(nv) = &f.nv {
+                    nv.cmd_set_checkpoint(cb, *m as *const std::ffi::c_void)
+                }
+            }
             Op::FillBuffer(b, o, s, v) => d.cmd_fill_buffer(cb, *b, *o, *s, *v),
             Op::Timestamp2(s, p, q) => d.cmd_write_timestamp2(cb, *s, *p, *q),
             Op::ResetQueryPool(p, a, n) => d.cmd_reset_query_pool(cb, *p, *a, *n),
@@ -688,6 +697,17 @@ impl Tape {
     }
     pub unsafe fn cmd_dispatch(&self, cb: vk::CommandBuffer, x: u32, y: u32, z: u32) {
         direct_or_tape!(self, cb, self.f.dev.cmd_dispatch(cb, x, y, z), Op::Dispatch(x, y, z))
+    }
+    /// Checkpoints can be set (checkpoint.rs).
+    pub fn has_checkpoints(&self) -> bool {
+        self.f.nv.is_some()
+    }
+    pub fn checkpoint_fns(&self) -> Option<&ash::nv::device_diagnostic_checkpoints::Device> {
+        self.f.nv.as_ref()
+    }
+    pub unsafe fn cmd_set_checkpoint(&self, cb: vk::CommandBuffer, marker: u64) {
+        let Some(nv) = &self.f.nv else { return };
+        direct_or_tape!(self, cb, nv.cmd_set_checkpoint(cb, marker as *const std::ffi::c_void), Op::Checkpoint(marker))
     }
     pub unsafe fn cmd_dispatch_indirect(&self, cb: vk::CommandBuffer, b: vk::Buffer, o: u64) {
         direct_or_tape!(self, cb, self.f.dev.cmd_dispatch_indirect(cb, b, o), Op::DispatchIndirect(b, o))
