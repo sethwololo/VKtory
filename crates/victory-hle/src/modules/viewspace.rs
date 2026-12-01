@@ -142,60 +142,6 @@ pub(crate) fn hidden(at: usize, len: usize) {
     }
 }
 
-/// Up to `n` random view pages shown now through a cached CPU space: (view page address, pool page), for the
-/// CPU probe (cpuprobe.rs).
-pub(crate) fn cpu_view_pages(n: usize, seed: &mut u64) -> Vec<(usize, u64)> {
-    let s = state();
-    let all: Vec<(usize, u64)> = s
-        .views
-        .iter()
-        .filter(|(_, v)| v.1 & (CPU_CACHED | BOTH_CACHED) != 0)
-        .map(|(&v, &(p, _))| (v * PAGE as usize, p))
-        .collect();
-    if all.is_empty() {
-        return vec![];
-    }
-    (0..n)
-        .map(|_| {
-            *seed ^= *seed << 13;
-            *seed ^= *seed >> 7;
-            *seed ^= *seed << 17;
-            all[(*seed % all.len() as u64) as usize]
-        })
-        .collect()
-}
-
-/// The CPU probe's counts per pool allocation and set of classes ever shown: pages sampled, windows, windows
-/// whose first access was a read / a write, pages read at least once, pages read in half their windows or more
-/// (at least 4 windows: touched every frame or so), pages only ever written.
-fn probe_line(s: &State) -> String {
-    let seen = super::cpuprobe::seen();
-    let mut per: BTreeMap<(u64, u8), [u64; 7]> = BTreeMap::new();
-    for (p, c) in &seen {
-        let off = p * PAGE;
-        let a = s.allocations.range(..=off).next_back().map_or(u64::MAX, |(&a, _)| a);
-        let bits = s.pages.get(p).copied().unwrap_or(0);
-        let e = per.entry((a, bits)).or_default();
-        e[0] += 1;
-        e[1] += u64::from(c[0]);
-        e[2] += u64::from(c[1]);
-        e[3] += u64::from(c[2]);
-        e[4] += u64::from(c[1] > 0);
-        e[5] += u64::from(c[0] >= 4 && c[1] * 2 >= c[0]);
-        e[6] += u64::from(c[1] == 0 && c[2] > 0);
-    }
-    per.iter()
-        .map(|((a, bits), e)| {
-            let mb = s.allocations.get(a).map_or(0, |l| l >> 20);
-            format!(
-                "alloc {mb} MB {}: pages {} windows {} read {} write {}; pages read {} hot {} write-only {}",
-                class_name(*bits), e[0], e[1], e[2], e[3], e[4], e[5], e[6]
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" | ")
-}
-
 fn class_name(bits: u8) -> String {
     let n: Vec<&str> = [(CPU_CACHED, "cpu"), (GPU_ONLY, "gpu"), (WRITE_COMBINED, "wc"), (BOTH_CACHED, "both"), (UNKNOWN, "?")]
         .iter()
@@ -252,13 +198,12 @@ pub(crate) fn line() -> String {
         *hle.entry((a, s.pages.get(p).copied().unwrap_or(0))).or_default() += PAGE;
     }
     let hle = hle.iter().map(|((a, b), by)| format!("alloc {} MB {}: {}", s.allocations.get(a).map_or(0, |l| l >> 20), class_name(*b), by >> 20)).collect::<Vec<_>>().join(", ");
-    let probe = if super::cpuprobe::on() { format!(" || CPU probe: {}", probe_line(&s)) } else { String::new() };
     let dest: Vec<String> = ["cpu", "gpu", "wc", "both", "?", "unmapped"]
         .iter()
         .zip(&COPY_DEST)
         .map(|(n, c)| format!("{n} {}", c.load(std::sync::atomic::Ordering::Relaxed)))
         .collect();
-    format!("ever shown: {ever} || shown now: {now} || written by our HLE (MB): {hle} || copy destination pages: {}{probe}", dest.join(", "))
+    format!("ever shown: {ever} || shown now: {now} || written by our HLE (MB): {hle} || copy destination pages: {}", dest.join(", "))
 }
 
 #[cfg(test)]

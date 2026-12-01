@@ -77,7 +77,7 @@ pub(super) fn live_note(at: usize, len: usize) {
 /// A write fault at `at` in a block vkback has guarded that the guards no longer hold as
 /// read-only (a remapping cleared their note after we protected it): write access back, noted.
 pub(super) fn live_reopen(at: usize) -> bool {
-    use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
+    use windows_sys::Win32::System::Memory::PAGE_READWRITE;
     if !LIVE_ON.load(std::sync::atomic::Ordering::Relaxed) {
         return false;
     }
@@ -87,8 +87,8 @@ pub(super) fn live_reopen(at: usize) -> bool {
         return false;
     }
     let mut old = 0;
-    // SAFETY: a block of title memory we may have made read-only.
-    let ok = unsafe { VirtualProtect((block * BLOCK) as *const _, BLOCK, PAGE_READWRITE, &mut old) } != 0;
+    // A block of title memory we may have made read-only.
+    let ok = crate::pageprot::protect(block * BLOCK, BLOCK, PAGE_READWRITE, &mut old) != 0;
     if ok {
         live_written().push((block * BLOCK, (block + 1) * BLOCK));
     }
@@ -112,7 +112,7 @@ pub(crate) static LIVE_ALIASES: [std::sync::atomic::AtomicU64; 2] = [const { std
 /// whose other views could not all be made read-only: a write through those would not be seen,
 /// so the caller tells them as written until they can be ([`cover`]: "not clean").
 fn live_protect(g: &mut Guards, covers: &mut BTreeMap<usize, usize>, blocks: impl Iterator<Item = usize>) -> Vec<usize> {
-    use windows_sys::Win32::System::Memory::{PAGE_READONLY, VirtualProtect};
+    use windows_sys::Win32::System::Memory::PAGE_READONLY;
     let busy = |b: usize| g.kernel.iter().chain(&g.changing).any(|&(from, to)| from <= b && b < to);
     let asked: Vec<usize> = blocks.collect();
     let todo: Vec<usize> = asked.iter().copied().filter(|&b| !g.protected.contains(b) && !busy(b)).collect();
@@ -121,8 +121,7 @@ fn live_protect(g: &mut Guards, covers: &mut BTreeMap<usize, usize>, blocks: imp
             return true;
         }
         let mut old = 0;
-        // SAFETY: title memory; only its protection changes.
-        unsafe { VirtualProtect((from * BLOCK) as *const _, (to - from) * BLOCK, PAGE_READONLY, &mut old) != 0 }
+        crate::pageprot::protect(from * BLOCK, (to - from) * BLOCK, PAGE_READONLY, &mut old) != 0
     };
     let mut i = 0;
     while i < todo.len() {

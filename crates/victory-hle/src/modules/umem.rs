@@ -149,7 +149,6 @@ fn load() -> Option<Client> {
         }
         tracing::info!(%so, capture_replay = init.o[1], device_bias = %format!("{:#x}", init.o[0]), "umem: on (title GPU memory placed by umem by its attributes, VRAM title memory at most {} MiB)", TITLE_VRAM_MAX / MIB);
         std::thread::Builder::new().name("umem-summary".into()).spawn(summary).ok();
-        super::cpuprobe::start();
         Some(c)
     }
 }

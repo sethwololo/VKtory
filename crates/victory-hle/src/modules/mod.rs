@@ -47,7 +47,6 @@ pub(crate) mod hostmem;
 #[cfg(windows)]
 pub(crate) mod memoutside;
 pub(crate) mod viewspace;
-pub(crate) mod cpuprobe;
 pub mod xnetworking;
 pub mod xpackage;
 pub mod xstore;

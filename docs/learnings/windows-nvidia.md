@@ -497,7 +497,12 @@ disabled itself here (internal error) and then crashed; it is no help with descr
 - **Page protection has three owners already:** victory-gpu's guards (watch.rs, read-only blocks for the texture
   write watch, umem ranges included), the title's own `VirtualProtect` (hostmem.rs), and the CPU probe
   (cpuprobe.rs). A replica's `PAGE_NOACCESS` needs one owner that computes the effective protection, or a guard's
-  re-arm silently lets CPU reads through to a stale master. Open design decision.
+  re-arm silently lets CPU reads through to a stale master. *Superseded 2026-12-01:* decided and built: victory-gpu
+  `pageprot.rs` is the one caller of `VirtualProtect` for title data (guards, the title's `VirtualProtect`, the
+  runtime's view show); a block with a replica keeps `PAGE_NOACCESS` and what the others ask becomes its shadow, in
+  force once the replica goes. The guards already left alone blocks that were neither read-only nor read-write
+  (`protect_alias`, `set_read_only`), but their open (`unguard`, `live_reopen`) and the live re-arm (`live_protect`)
+  set read-write / read-only without looking. The CPU probe (cpuprobe.rs) was removed.
 - **The read fault is a fragment shader** (run 012737, before any replica): Aftermath "MMU Fault Error", fragment
   shader at offset 0x90 (early in the program), `READ_INVALID` at 0x67_3fe4_0000 (never bound; the same 0x67_3xxx
   range as runs 201147 and 211125). Not named yet: the Aftermath Monitor writes debug info only for shaders compiled

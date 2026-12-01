@@ -21,7 +21,7 @@ use windows_sys::Win32::System::Memory::{
     MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE,
     MEM_RESERVE_PLACEHOLDER, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile3,
     MemExtendedParameterAddressRequirements, PAGE_NOACCESS, PAGE_READWRITE, SEC_COMMIT,
-    SEC_RESERVE, UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect, VirtualQueryEx,
+    SEC_RESERVE, UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualQueryEx,
 };
 use windows_sys::Win32::System::ProcessStatus::{
     K32GetPerformanceInfo, K32GetProcessMemoryInfo, PERFORMANCE_INFORMATION,
@@ -2301,8 +2301,8 @@ fn show_pool(base: usize, len: usize, offset: u64) -> bool {
     let mut old = 0;
     super::viewspace::shown(base, len, offset);
     let shown = super::umem::pool_show(offset, len, base)
-        // SAFETY: the commit just made; Wine opens umem's mapping over it.
-        && unsafe { VirtualProtect(base as *const c_void, len, PAGE_READWRITE, &mut old) } != 0;
+        // The commit just made; Wine opens umem's mapping over it (through the owner of title protection).
+        && victory_gpu::pageprot::protect(base, len, PAGE_READWRITE, &mut old) != 0;
     if !shown {
         tracing::warn!(address = format_args!("{base:#x}"), len, error = %std::io::Error::last_os_error(), "pool pages not shown");
         super::umem::pool_hide(base, len);

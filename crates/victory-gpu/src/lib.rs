@@ -26,6 +26,8 @@ pub mod frame;
 #[cfg(windows)]
 mod sections;
 #[cfg(windows)]
+pub mod pageprot;
+#[cfg(windows)]
 pub mod port_descriptors;
 pub mod list;
 pub mod unixgate;

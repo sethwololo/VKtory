@@ -1495,7 +1495,8 @@ fn cover(g: &mut Guards, from: usize, to: usize) -> bool {
 /// One that is clean stays so: had the page been written since its copies
 /// took it, [`open`] would have opened it. Whether it is read-only now.
 fn protect_alias(g: &mut Guards, block: usize) -> bool {
-    use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE, VirtualProtect};
+    use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE};
+    use crate::pageprot::protect;
     g.aliased.insert(block);
     // Being made read-only by another thread ([`protect_unlocked`]): noted
     // guarded already, but maybe writable yet. Not counted as covered, so
@@ -1516,8 +1517,7 @@ fn protect_alias(g: &mut Guards, block: usize) -> bool {
     let mut old = 0;
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
-    // SAFETY: title view memory; only its protection changes.
-    let done = unsafe { VirtualProtect((block * BLOCK) as *const _, BLOCK, PAGE_READONLY, &mut old) } != 0;
+    let done = protect(block * BLOCK, BLOCK, PAGE_READONLY, &mut old) != 0;
     #[cfg(feature = "diagnostics")]
     {
         tally(5, 1);
@@ -1529,8 +1529,7 @@ fn protect_alias(g: &mut Guards, block: usize) -> bool {
     }
     if done {
         // Not for us to guard: as it was.
-        // SAFETY: as above.
-        unsafe { VirtualProtect((block * BLOCK) as *const _, BLOCK, old, &mut old) };
+        protect(block * BLOCK, BLOCK, old, &mut old);
     }
     PROTECTED.clear(block);
     false
@@ -1539,18 +1538,17 @@ fn protect_alias(g: &mut Guards, block: usize) -> bool {
 /// Makes blocks `[from, to)` read-only; whether they are (else they are as
 /// they were: one call failed, or what is there is not ours to guard).
 fn set_read_only(from: usize, to: usize) -> bool {
-    use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE, VirtualProtect};
+    use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE};
+    use crate::pageprot::protect;
     if gpu_only_blocks(from, to) { return true; } // nothing CPU-mapped to protect (gpuonly.rs)
     let mut old = 0;
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
-    // SAFETY: title view memory; only its protection changes.
-    let mut done = unsafe { VirtualProtect((from * BLOCK) as *const _, (to - from) * BLOCK, PAGE_READONLY, &mut old) != 0 };
+    let mut done = protect(from * BLOCK, (to - from) * BLOCK, PAGE_READONLY, &mut old) != 0;
     if done && !matches!(old, PAGE_READWRITE | PAGE_READONLY) {
         // What is there is not for us to guard (code, or memory the
         // title protects itself): as it was.
-        // SAFETY: as above.
-        unsafe { VirtualProtect((from * BLOCK) as *const _, (to - from) * BLOCK, old, &mut old) };
+        protect(from * BLOCK, (to - from) * BLOCK, old, &mut old);
         done = false;
     }
     #[cfg(feature = "diagnostics")]
@@ -1763,7 +1761,8 @@ fn open(g: &mut Guards, start: usize, end: usize) -> usize {
 
 /// Gives write access back to `blocks`, guarded ones.
 fn unguard(g: &mut Guards, blocks: &[usize]) {
-    use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE, VirtualProtect};
+    use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE};
+    use crate::pageprot::protect;
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
     // None is made read-only after this by a flight ([`protect_unlocked`]).
@@ -1781,15 +1780,13 @@ fn unguard(g: &mut Guards, blocks: &[usize]) {
     }
     for &block in blocks {
         let mut old = 0;
-        // SAFETY: a block we made read-only (a GPU-only one was never protected: nothing to give back).
-        unsafe {
-            if !gpu_only_blocks(block, block + 1) && VirtualProtect((block * BLOCK) as *const _, BLOCK, PAGE_READWRITE, &mut old) != 0
-                && !matches!(old, PAGE_READONLY | PAGE_READWRITE)
-            {
-                // Not what we left there: the address is other memory's
-                // (code's, say), which keeps its protection.
-                VirtualProtect((block * BLOCK) as *const _, BLOCK, old, &mut old);
-            }
+        // A block we made read-only (a GPU-only one was never protected: nothing to give back).
+        if !gpu_only_blocks(block, block + 1) && protect(block * BLOCK, BLOCK, PAGE_READWRITE, &mut old) != 0
+            && !matches!(old, PAGE_READONLY | PAGE_READWRITE)
+        {
+            // Not what we left there: the address is other memory's
+            // (code's, say), which keeps its protection.
+            protect(block * BLOCK, BLOCK, old, &mut old);
         }
         PROTECTED.clear(block);
         live_note(block * BLOCK, BLOCK);

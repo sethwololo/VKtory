@@ -196,13 +196,13 @@ a sample is suspect: repeat without `VICTORY_STACKS` before reading it as the ti
   not who; the delay to "mapped later" is only known for pages mapped within the run (the rest: "pages still
   unmapped").
 
-### Placement census and CPU-touch probe (VICTORY_UMEM_CPU_PROBE)
+### Placement census (view spaces of pool pages)
 - **Answers:** which pool pages the title shows through which view spaces (umem summary "pool pages by view space",
-  always on), and with `VICTORY_UMEM_CPU_PROBE=1` which of the cached-CPU-view pages the title's CPU really reads or
-  writes (100 ms windows over random pages).
-- **Where:** victory-hle `viewspace.rs`, `cpuprobe.rs` (placement 3bcb14b0a, a7dd87cc8).
-- **Limits:** the probe is not a picture or performance run; it crashed on protection races twice (fixed once, one open
-  in placement/HANDOFF.md).
+  always on).
+- **Where:** victory-hle `viewspace.rs` (placement 3bcb14b0a). The CPU-touch probe that sampled pages with
+  `PAGE_NOACCESS` (`VICTORY_UMEM_CPU_PROBE`, cpuprobe.rs) was removed 2026-12-01: page protection has one owner
+  (victory-gpu `pageprot.rs`), and the probe's restore overwrote what others had set; VRAM replica faults take its
+  place as the census of CPU touches.
 
 ### Stream-in frame attribution (stream-spikes, image-create, title-waits)
 - **Answers:** where a long stream-in frame's time goes: renderer busy / waiting for the title / GPU, per-mechanism

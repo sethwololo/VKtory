@@ -44,8 +44,8 @@ fn protect_by_page(at: usize, len: usize, prot: PAGE_PROTECTION_FLAGS, old: *mut
     while a < end {
         let next = (a - a % GRID + GRID).min(end);
         let mut was = 0;
-        // SAFETY: a range of umem's views; protection only.
-        if unsafe { VirtualProtect(a as *const c_void, next - a, prot, &mut was) } == 0 {
+        // A range of umem's views (the one owner of title protection: replicas keep theirs).
+        if victory_gpu::pageprot::protect(a, next - a, prot, &mut was) == 0 {
             return false;
         }
         if first && !old.is_null() {
@@ -63,8 +63,13 @@ pub(crate) extern "system" fn title_virtual_protect(address: *const c_void, size
     if native() && backed(address as usize, size) {
         return protect_by_page(address as usize, size, new, old).into();
     }
-    // SAFETY: the title's own arguments.
-    unsafe { VirtualProtect(address, size, new, old) }
+    if old.is_null() {
+        // As the system: an old protection is required.
+        // SAFETY: the title's own arguments.
+        return unsafe { VirtualProtect(address, size, new, old) };
+    }
+    // SAFETY: the title's out parameter, checked above.
+    victory_gpu::pageprot::protect(address as usize, size, new, unsafe { &mut *old })
 }
 
 /// The title's `VirtualAlloc`: a commit inside memory umem backs is committed already (umem mapped the whole
