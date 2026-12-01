@@ -815,7 +815,9 @@ without F9: create `<run>\shot.req`; a stuck run's stacks: `cdbX64 -p <pid> -c "
    32-lane host) and some keep lane branches per lane ("wave-wide branches in a thread group of several console
    waves"). readmet3xt-lab/foxhound (GPL-3) has `with_pair_meetings` for the latter. A port is a big decision:
    grill it first (CLAUDE.md).
-6. **Performance (M2).** 8-11 fps in the world; then the standard measurement (AGENTS.md "Performance
+6. **Performance (M2).** ~1 fps in the world with real data (the 8-11 fps runs read zeros; learnings "Where the
+   GPU time goes in the world"); first measure the GPU's speed on GttCached title memory through the sparse window
+   (2.4 GB of it per run; the IrradianceCache gather takes 116 ms against 0.7-0.9 ms on RADV). Was: 8-11 fps in the world; then the standard measurement (AGENTS.md "Performance
    measurements"). First: three of the last four runs (202438, 204004, 204437) spent 780-930 ms of GPU per
    frame in the world (about 1 fps) against 94 ms in 201909, with or without the BCPack tables
    (`docs/learnings/windows-nvidia.md` "BCPack textures with the tables").

@@ -430,3 +430,25 @@ disabled itself here (internal error) and then crashed; it is no help with descr
     its next crash dump names its shader.
   - Three runs right after the upstream merge (f2707cd-fd41a97) lost the device early (presents 896, 27 and 3,
     the last one with the validation layer): too few to blame the merge; watch it.
+
+## Where the GPU time goes in the world (gpuprof, run 20261201-005205, 2026-12-01) - *Partial* (one profiled frame)
+
+- **The 8-11 fps of the first world runs was an artifact.** Run 201909 (10 fps, 94 ms of GPU) logged 2.4 million
+  "root view over memory that is not committed" and 12 million "buffer view ... over no title memory (null)": its
+  shaders read zeros and null views (the page-pool window bug of that day). Runs since read real data and take
+  550-930 ms of GPU a frame (~1 fps). *Superseded 2026-12-01:* "the world at 8-11 fps".
+- One profiled frame (`<run>\shot.gpuprof`, attr.py with names.py's table built from the Windows store; the table
+  is title data and stays outside the repo): 726 ms serialised. RT/GI compute 284 ms (44 %), geometry/screen 107,
+  other compute 60, BVH refit 60, characters' G-buffer 51, BVH build 18.
+- **A few dispatches hold most of it:** `CS_IrradianceCache_GatherCopy` 116 ms in one indirect dispatch,
+  `CS_Primary_GatherCopy` 59 ms in one, `BVH_CopyForBVHUpdate` 49 ms in 27. Upstream on RADV has the gather families
+  at 0.7-0.9 ms each. The IrradianceCache one is a 360-line program without loops (64 lanes a group) over 15,717
+  groups (~1 million threads, a normal size): ~110 ns a thread. It writes six texels a thread into a storage texel
+  buffer over title memory (by address, through the sparse window) and nine into a 2D image.
+- **More than half of the title's GPU memory is system RAM:** umem's line in that run, `vram 2294 MB, gtt 2445 MB,
+  gtt-wc 0`. `GttCached` is the title's cached GPU memory (attribute 0x2004), which its CPU also reads, so it cannot
+  simply move to VRAM (the CPU reads VRAM through the BAR at 0.05 GB/s; with every pool chunk in VRAM the Linux boot
+  never reached the world, umem.rs `TITLE_VRAM_MAX`). Suspect, not measured: the GPU reads and writes that memory
+  slowly here (PCIe, and the out-of-spec binding of CPU-visible memory into sparse windows). The GPU's speed on each
+  kind through a sparse window has never been measured (winmem-probe measures the CPU's).
+- Turning the BVH builder off (a test switch, not committed) took one slow run from 843 to 557 ms (one run each).
