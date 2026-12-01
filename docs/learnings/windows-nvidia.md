@@ -452,3 +452,17 @@ disabled itself here (internal error) and then crashed; it is no help with descr
   slowly here (PCIe, and the out-of-spec binding of CPU-visible memory into sparse windows). The GPU's speed on each
   kind through a sparse window has never been measured (winmem-probe measures the CPU's).
 - Turning the BVH builder off (a test switch, not committed) took one slow run from 843 to 557 ms (one run each).
+- **Why: exported host-visible VRAM is as slow for the GPU as system RAM (winmem-probe `gpu-bw`, 2026-12-01,
+  deterministic).** 256 MiB copies to and from device-local memory, GPU timestamps:
+
+  | memory type (4090) | not exported | exported `OPAQUE_WIN32` (as umem) |
+  |---|---|---|
+  | 1 VRAM, no CPU access | 199 GB/s | 199 GB/s |
+  | 4 VRAM through resizable BAR (umem `Vram`) | 199 GB/s | **21-27 GB/s** |
+  | 3 RAM cached (umem `GttCached`) | 23 GB/s | 23 GB/s |
+  | 2 RAM write-combined (umem `GttWriteCombined`) | 23 GB/s | 22 GB/s |
+
+  The sparse window costs nothing (same figures bound in it). umem exports every title chunk to map it at the
+  title's address (`MapViewOfFile3`), so on Windows all title memory, the 2.3 GB umem counts as VRAM included,
+  runs at PCIe speed for the GPU: the 116 ms gather and the ~1 fps. Exported VRAM *without* CPU access (type 1)
+  keeps its speed.

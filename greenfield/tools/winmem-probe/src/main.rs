@@ -27,6 +27,7 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 /// Title-like CPU addresses for the two views (below 2^40, as the title's are).
+mod gpubw;
 const VIEW_A: usize = 0x20_0000_0000;
 const VIEW_B: usize = 0x21_0000_0000;
 const SECTION: usize = 64 << 20;
@@ -1398,7 +1399,8 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let probes: [(&str, fn(&Gpu) -> R<()>); 16] = [
+    let probes: [(&str, fn(&Gpu) -> R<()>); 17] = [
+        ("gpu-bw", gpubw::probe_gpu_bw),
         ("window-range", probe_window_range),
         ("view-count", probe_view_count),
         ("window", probe_window),
