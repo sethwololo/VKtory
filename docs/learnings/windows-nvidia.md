@@ -473,3 +473,22 @@ disabled itself here (internal error) and then crashed; it is no help with descr
   GPU-only pages in VRAM, GTT master + VRAM replica, migration on first CPU touch; built in issue #17's fork,
   +16-21 %): here the sparse window can point a page at an unexported VRAM replica while the CPU keeps the
   exported chunk at the title address. Pool pages only ever shown through GPU views: 2,365 MB (run 005205).
+
+## VRAM replicas: the experiment without coherence, and the read fault named (2026-12-01) - *Partial*
+
+- **A one-shot replication without coherence cannot be measured** (a measurement-only `replicate` trigger, not
+  kept). Pointing every `GttCached` title mapping at a VRAM replica of its current bytes (98,304 pages, the 6 GB
+  budget; 43,564 more past it) and leaving the CPU on the RAM master hung the GPU twice ("Device state: Hung",
+  runs 012332 and 013021): first one flush with 6 GB of copies and ~170k binds; then, in 256 MiB steps a present,
+  14 presents into the sweep. Likely (not proved): the title reads GPU-written results (the BVH builder's sizes,
+  indirect counts) from the stale master and asks for runaway work. So the replica design needs its way back
+  (GPU -> master) before any measurement; the payoff stays estimated from the bandwidth (8.6x) and the gather.
+- **Page protection has three owners already:** victory-gpu's guards (watch.rs, read-only blocks for the texture
+  write watch, umem ranges included), the title's own `VirtualProtect` (hostmem.rs), and the CPU probe
+  (cpuprobe.rs). A replica's `PAGE_NOACCESS` needs one owner that computes the effective protection, or a guard's
+  re-arm silently lets CPU reads through to a stale master. Open design decision.
+- **The read fault is a fragment shader** (run 012737, before any replica): Aftermath "MMU Fault Error", fragment
+  shader at offset 0x90 (early in the program), `READ_INVALID` at 0x67_3fe4_0000 (never bound; the same 0x67_3xxx
+  range as runs 201147 and 211125). Not named yet: the Aftermath Monitor writes debug info only for shaders compiled
+  while it runs, and this one came from the pipeline cache. Next: one run with vkback's and the driver's shader
+  caches off, so the dump maps to a store shader.
