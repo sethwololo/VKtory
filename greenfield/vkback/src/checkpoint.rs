@@ -58,6 +58,17 @@ impl VulkanBackend {
         unsafe { self.vk.cmd_set_checkpoint(cb, marker) };
     }
 
+    /// A checkpoint before a setup job (`record_setup`: fills, detile, clears, uploads), named by the
+    /// source file and line that asked for it (run 230918 faulted in work between the title's ops).
+    #[track_caller]
+    pub(crate) fn setup_checkpoint(&mut self, cb: vk::CommandBuffer) {
+        let at = std::panic::Location::caller();
+        let pipeline = self.rec.cur_pipeline;
+        self.rec.cur_pipeline = u64::from(at.line());
+        self.checkpoint(cb, at.file());
+        self.rec.cur_pipeline = pipeline;
+    }
+
     /// After a device loss: the last marker each pipeline stage passed on the queue, and the op behind it.
     pub fn report_checkpoints(&self, log: &mut dyn FnMut(&str)) {
         let Some(nv) = self.vk.checkpoint_fns() else { return };
@@ -73,6 +84,10 @@ impl VulkanBackend {
             let marker = c.p_checkpoint_marker as u64;
             let op = r.ops.get(marker as usize % RING).filter(|o| o.marker == marker && marker != 0);
             match op {
+                Some(o) if o.label.ends_with(".rs") => log(&format!(
+                    "vkback: checkpoint at {:?}: marker {marker} ({} before the last set) setup job from {}:{} serial {}",
+                    c.stage, r.next - marker, o.label, o.pipeline, o.serial
+                )),
                 Some(o) => log(&format!(
                     "vkback: checkpoint at {:?}: marker {marker} ({} before the last set) {} pipeline {:#x} serial {} {}",
                     c.stage,

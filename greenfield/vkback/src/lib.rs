@@ -1176,7 +1176,7 @@ impl VulkanBackend {
     /// Records setup work (image init, uploads, GPU fills): live, into the setup command buffer
     /// that goes ahead of the next batch, with a full barrier between pieces; otherwise one
     /// submission, waited for, as before.
-    fn record_setup(&mut self, f: impl FnOnce(&Dev, vk::CommandBuffer)) -> Result<(), String> {
+    #[track_caller] fn record_setup(&mut self, f: impl FnOnce(&Dev, vk::CommandBuffer)) -> Result<(), String> {
         if !self.live {
             return self.one_shot_timed(|cb| f(&self.d, cb));
         }
@@ -1200,7 +1200,7 @@ impl VulkanBackend {
         if self.setup_ops == 0 {
             self.barrier_all(cb);
         }
-        f(&self.d, cb);
+        self.setup_checkpoint(cb); f(&self.d, cb);
         self.setup_ops += 1;
         self.pf("rec: setup work (image init/upload/fills)", t0);
         Ok(())
