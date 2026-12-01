@@ -1361,6 +1361,10 @@ impl VulkanBackend {
                         self.d.dev.destroy_image(i.image, None);
                         self.d.dev.free_memory(i.mem, None);
                         if let Some(p) = self.arena_of.remove(&i.image) {
+                            if umem::bindlog_on() {
+                                use ash::vk::Handle;
+                                umem::bindlog_line(format_args!("arena free img={:#x} off={:#x} size={:#x} done={done}", i.image.as_raw(), p.1, p.2));
+                            }
                             self.arena.free(p);
                         }
                         self.life.image_freed(i.image);

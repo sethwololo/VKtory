@@ -673,6 +673,11 @@ without F9: create `<run>\shot.req`; a stuck run's stacks: `cdbX64 -p <pid> -c "
    - **Start:** run with `-Extra @{UMEM_BINDLOG='<file>'}` until it faults; find the `va bind`/`va unbind`
      lines around the address (the object ending right below it, or unbound shortly before); then that object's
      life in vkback (`arena.rs`, `retire_image`, `placed.rs`).
+   - *2026-11-30:* done that way (run 211125, `faultwho.py`): **nothing was ever bound at the fault address**
+     (0x67_345f_7000, 3.4 GiB above vkback's highest object), so it is not a freed object. It is a read of an
+     empty address: a title address past the window on a path that does not guard it, or a descriptor that runs
+     past its buffer. 2 losses in 9 runs of 100-300 s. Next: `VK_NV_device_diagnostic_checkpoints` to name the
+     draw or dispatch (learnings "The read fault").
 3. **A validation run on Windows.**
    - **Goal:** the Khronos layer's errors on NVIDIA that upstream's list (above, "Vulkan validation errors")
      does not have; each is a device-loss or wrong-picture candidate here.

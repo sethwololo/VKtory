@@ -7,6 +7,9 @@
 //! (VK_EXT_device_address_binding_report, the standard tool for page faults, rule 19):
 //! `ns va bind|unbind base len <object type> <handle>` for every object of the device (vkback's
 //! images and buffers too), and umem's chunks are named (`ns chunk new|dead id n mem buf da size kind`).
+//! vkback adds `arena place img= mem= off= size=`, `retire img=` and `arena free img=` lines: NVIDIA
+//! reports an arena image's range as its whole block, so its own range is the block's base + `off`
+//! (greenfield/tools/bindlog/faultwho.py).
 //! A kernel fault address is a 48-bit VA: compare it with `base & 0xffff_ffff_ffff`. The sparse
 //! windows sit at title address + `device_bias` (0xffff_e000_0000_0000 on RADV with
 //! `BIAS_REQUEST`), so a fault at 0x8xxx_xxxx_xxxx is not a title page (devlost-3, 2026-11-27).

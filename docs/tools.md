@@ -211,6 +211,16 @@ maintainer from reports; the owning or next agent fills in the exact commands.
   at every retire (stress). Bind log ledger lines `cbs` / `cbfree` / `pool trim` decode a fault page's owner.
 - **Where:** vkback `desccheck.rs`, `cbpool.rs`, `residency.rs` (cmdpool-fault, cmdpool-2). Learnings cmdpool-fault.md.
 
+### What was at a GPU fault address (UMEM_BINDLOG + faultwho.py)
+- **Answers:** which object held a `device fault address` (vk.log) and when it was bound, unbound or freed.
+  `python -I greenfield/tools/bindlog/faultwho.py <bindlog> <address hex> [window hex]` prints the `va` ranges
+  that held the address and the arena images at or just below it, with their `retire` and `arena free` lines.
+- **Why the arena lines:** NVIDIA reports an arena image's range as its whole 256 MiB block (`va bind IMAGE` with
+  the block's base); vkback's `arena place img= mem= off= size=` lines give the image's own range (block base from
+  the block's `va bind DEVICE_MEMORY`). Run with `play.ps1 -Extra @{UMEM_BINDLOG='<file>'}` (~30 MB per 100 s).
+- **Where:** umem `bindlog.rs`; vkback `imgmake.rs` (place), `placed.rs` `retire_image` (retire), `lib.rs`
+  retire loop (free). Learnings windows-nvidia.md "The read fault".
+
 ## Translator and fork review
 
 ### Whole-store DXIL diff between two translator builds (uprev/xl/ab.sh) — standard pre-run check for translator changes

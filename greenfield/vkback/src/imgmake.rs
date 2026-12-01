@@ -95,6 +95,12 @@ impl VulkanBackend {
                     self.d.dev.bind_image_memory(image, m, off).map_err(|e| e.to_string())?;
                     self.pf("img:    of which vkBindImageMemory", tb);
                     self.arena_of.insert(image, piece);
+                    // The driver reports an arena image's address range as its whole block (`va bind IMAGE`
+                    // with the block's base and size); the image's own range is the block's base + `off`.
+                    if umem::bindlog_on() {
+                        use vk::Handle;
+                        umem::bindlog_line(format_args!("arena place img={:#x} mem={:#x} off={off:#x} size={:#x} serial={}", image.as_raw(), m.as_raw(), req.size, self.serial));
+                    }
                     if gtt.is_some() {
                         self.life.in_gtt(image, req.size);
                     }

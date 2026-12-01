@@ -10,7 +10,8 @@ Every number below comes from this machine. Probes: `greenfield/tools/winmem-pro
 
 - The title boots, plays its intro and **renders the world** on Windows (2026-11-30, below): the house scene
   at 8-11 fps in some runs and about 1 fps (780-930 ms of GPU a frame) in others, cause not measured. A read
-  fault still loses the device in some runs (`READ_INVALID` in vkback's object range).
+  fault still loses the device in some runs (2 of 9 short runs): `READ_INVALID` at an address nothing was ever
+  bound to, above vkback's objects (below, "The read fault").
   *Superseded 2026-11-30:* "nothing runs on Windows yet".
 - **BCPack textures decode once `VICTORY_BCPACK_TABLES` names a tables file** (77,982 bytes, never in the repo):
   the noise textures (a tattooed arm) were BCPack requests failing without it (run 204004, below).
@@ -343,3 +344,35 @@ disabled itself here (internal error) and then crashed; it is no help with descr
   201909 (b704bb1) ran at 10 fps / 94 ms. No device loss in 204004 or 204437 (240 s each).
 - `scripts\build.ps1` stops at "missing glslc on PATH" in a shell opened before the Vulkan SDK was installed;
   `$env:Path = "C:\VulkanSDK\<version>\Bin;$env:Path"` (or a new shell) fixes it.
+
+## The read fault: an address nothing was bound to (2026-11-30) - *Partial* (the reading program not known)
+
+- **How often:** 9 runs on da2eb23/ee95412 since the world fixes, 100-300 s each: two device losses, both in
+  100 s runs. Run 211125: `READ_INVALID` at GPU 0x67_345f_7000 with an `INSTRUCTION_POINTER_FAULT` (a shader
+  instruction) at 0x2_018d_af10, present 866, about 40 s after the world showed. Run 211337: lost at a submit at
+  present 1253 with no fault report at all (no address lines). Earlier faults (b704bb1 and before) came 0 s, 4 s
+  and about 105 s after the world showed (runs 195652, 201147, 202438).
+- **Nothing was bound at 0x67_345f_7000 in that run, at any time.** In run 211125's bind log (with the arena
+  lines below), no `va` range ever held it. The highest object ever bound below the pool window
+  (0x80_0000_0000) ends at 0x66_5a1e_8000, 3.4 GiB lower. In none of ten bind logs of this build did anything
+  end above 0x66_5c00_0000. Run 201147's fault (0x67_31a6_0000) lies in the same empty stretch. So these reads
+  are not of a freed image or buffer (the suspect in TASKS). They go to an address that never held anything:
+  - minus the title bias it is title address 0x27_345f_7000, past the title window (2^37 = 0x20_0000_0000). The
+    flat path (victory-shader `memory`) sends such addresses to the null view and counts them, and buffer views
+    over no title memory are null (`write_buffer` -> descjob `Uncommitted`). So the read, if it was a title
+    address, took another path.
+  - or a range that starts in vkback's objects (0x60-0x66xx_xxxx_xxxx) and runs on past them: a descriptor
+    longer than its buffer, up to the 4 GiB a storage view can span. Not measured.
+
+  On RADV the bias carries the PRT bit, so an unbound address there probably reads zeros instead of faulting
+  (not checked); that would be why Linux never showed this.
+- **The bind log cannot name an arena image by itself:** NVIDIA reports every image placed in an arena block
+  with the block's whole range (57,257 `va bind IMAGE` lines of 0x1000_0000 in run 195652). vkback now writes
+  `arena place` / `retire` / `arena free` lines with the bind log on, and `greenfield/tools/bindlog/faultwho.py`
+  joins them (docs/tools.md "What was at a GPU fault address").
+- Arena blocks get about the same addresses run to run: 0x66_4a7e_f000 (run 202438's fault) lies in an arena
+  block in run 205136 too.
+- `report_fault` says `VK_INCOMPLETE` because it asks for no vendor binary (`vendor_binary_size = 0`) while the
+  driver has one. The address list is complete (2 of 2).
+- **Next:** name the program. NVIDIA's `VK_NV_device_diagnostic_checkpoints` reports, after a loss, the last
+  marker each queue passed; one marker per draw or dispatch names the pipeline that faulted.

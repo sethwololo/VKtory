@@ -144,6 +144,10 @@ impl VulkanBackend {
     pub(crate) fn retire_image(&mut self, img: crate::Img, views: Vec<vk::ImageView>, why: &'static str) {
         use vk::Handle;
         let raw = img.image.as_raw();
+        if umem::bindlog_on() {
+            let shown = self.shown.1.get(&raw).copied().unwrap_or(0);
+            umem::bindlog_line(format_args!("retire img={raw:#x} serial={} shown={shown} why={why}", self.serial));
+        }
         if let Some(&n) = self.shown.1.get(&raw) {
             self.note(why, || format!("{n} slots; kept until they are written again"));
             self.kept_shown.insert(raw, (views, img));
