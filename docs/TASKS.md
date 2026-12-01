@@ -811,6 +811,23 @@ without F9: create `<run>\shot.req`; a stuck run's stacks: `cdbX64 -p <pid> -c "
      distinct VUID list against upstream's.
 4. **M1 scenes.** Screenshots of the prison cell and the boat start against the Linux reference; list what
    differs (`shot.req`).
+6a. **VRAM replicas for title memory (decided 2026-12-01, grilling; in progress).**
+   - **Goal:** the GPU reads and writes title pages at VRAM speed. Today every title chunk is exported (to map it at
+     the title address) and any export runs at 21-27 GB/s against 199 GB/s (winmem-probe `gpu-bw`): ~1 fps.
+   - **Design (upstream's memory-placement.md "Refinement", built in issue #17's fork):** per 64 KiB pool page, a
+     replica in unexported device-local VRAM (256 MiB blocks, type 1); every GPU view of the page (title window
+     binds) points at it; the master stays allocated at the title address and its CPU views are `PAGE_NOACCESS`.
+     Promotion at the pool view (GPU copy master -> replica + rebind + protect); the first CPU touch faults (VEH)
+     and the page goes back (GPU copy replica -> master, rebind, unprotect, retry), with vkback's submissions held
+     so no GPU write lands between the copy and the rebind. Write-combined pages stay out (CPU writes every frame).
+     Our HLE writers return pages by fault at first; an explicit notice (copy master -> replica) comes once the
+     counters show the cost. Budget 6 GB (switch), overflow counted; counters in the umem line; on by default on
+     Windows, behind a `UMEM_` switch on Linux. Memory: vram-replicas decision.
+   - **Phases:** A infrastructure (blocks, page allocator, GPU copies in umem's bind flushes); B promotion;
+     C return (VEH + held submissions); D measurement (gpuprof in the house, 2 runs per arm, screenshots).
+   - **Start:** `greenfield/umem/src/binds.rs` (flushes, `queue_submit`, `bind_wait`), `mapping.rs`
+     (`pool_view_with`, `map_pieces`), `lib.rs` (`State`, `Mapping`, `queue_bind`), `os_windows.rs`; victory-gpu
+     `watch.rs` (its VEH), victory-hle `umem.rs` / `viewspace.rs` (pool window, view spaces).
 5. **Wave32 leftovers.** Five compute pipelines do not run (three need 64 lanes, two do not translate for a
    32-lane host) and some keep lane branches per lane ("wave-wide branches in a thread group of several console
    waves"). readmet3xt-lab/foxhound (GPL-3) has `with_pair_meetings` for the latter. A port is a big decision:
