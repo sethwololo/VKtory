@@ -376,3 +376,10 @@ disabled itself here (internal error) and then crashed; it is no help with descr
   driver has one. The address list is complete (2 of 2).
 - **Next:** name the program. NVIDIA's `VK_NV_device_diagnostic_checkpoints` reports, after a loss, the last
   marker each queue passed; one marker per draw or dispatch names the pipeline that faulted.
+- **First loss with checkpoints (run 230918, f2707cd, `VKB_CHECKPOINTS=1`):** `READ_INVALID` at GPU 0x1_042c_1000
+  (nothing ever bound there, as before) with an `INSTRUCTION_POINTER_FAULT`, present 896. TOP_OF_PIPE and
+  BOTTOM_OF_PIPE both stopped at marker 40502, the `end` mark of a list at serial 1923. 174 later markers
+  (submissions up to serial 1931) never reached TOP_OF_PIPE. Every title draw, dispatch and copy has a
+  checkpoint (`mark`), so **the faulting shader ran in work without one: vkback's own command buffers between
+  lists** (`record_setup` jobs: texture fills, the GPU detile, clears, uploads; or the present), not a title
+  program. Next: checkpoints in `record_setup` and the fill/detile jobs (fillgpu.rs), then the same run again.
